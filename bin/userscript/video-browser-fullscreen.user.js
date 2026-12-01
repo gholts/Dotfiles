@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Browser Fullscreen Kit
 // @namespace    gholts.video-browser-fullscreen.kit
-// @version      2026.11.17.1
+// @version      2026.12.02.1
 // @description  Keep macOS video fullscreen inside the browser window and preserve rapid play/pause clicks.
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0
@@ -89,8 +89,10 @@
     let lastActivationEventTime = -Infinity;
     let lastDescendantActivationId = null;
     let observer = null;
+    let pendingNativeConversion = null;
     let rapidClickFullscreenBlockUntil = 0;
     let styleObserver = null;
+    let viewerReport = null;
 
     try {
         Object.defineProperty(window, INSTANCE_KEY, {
@@ -1058,6 +1060,12 @@
             return;
         }
 
+        if (data.action === "viewer-on" || data.action === "viewer-off") {
+            const frame = frameContainingWindow(event.source);
+            if (frame) recordViewerReport(frame, data.action === "viewer-on");
+            return;
+        }
+
         if (
             data.action === "activate" ||
             data.action === "block" ||
@@ -1501,17 +1509,119 @@
         return null;
     }
 
-    function convertNativeFullscreen() {
-        if (convertingNativeFullscreen) return false;
+    function isNativeVideoViewer(element) {
+        if (element?.localName !== "video") return false;
 
-        const target = nativeFullscreenElement();
-        if (!target || !isVideoRelated(target)) return false;
+        try {
+            return nativeVideoPresentationModeGetter.call(element) === "inline";
+        } catch {
+            return false;
+        }
+    }
 
+    function nativeVideoViewerState(target) {
+        if (typeof nativeVideoPresentationModeGetter !== "function") {
+            return false;
+        }
+
+        let element = target;
+        for (let depth = 0; element && depth < 16; depth += 1) {
+            if (isNativeVideoViewer(element)) return true;
+            if (element.localName !== "iframe" && element.localName !== "frame") {
+                return false;
+            }
+
+            let childDocument = null;
+            try {
+                childDocument = element.contentDocument;
+            } catch {}
+            if (!childDocument) return null;
+
+            try {
+                element =
+                    childDocument.fullscreenElement ||
+                    childDocument.webkitFullscreenElement ||
+                    null;
+            } catch {
+                return null;
+            }
+        }
+        return false;
+    }
+
+    function reportNativeVideoViewer(viewer) {
+        if (!hasParentFrame()) return;
+
+        const action = viewer ? "viewer-on" : "viewer-off";
+        const requestId = createFrameRequestId();
+        let current = window;
+        for (let depth = 0; depth < 16; depth += 1) {
+            let parent;
+            try {
+                parent = current.parent;
+            } catch {
+                return;
+            }
+            if (!parent || parent === current) return;
+            postFrameMessage(parent, action, requestId);
+            current = parent;
+        }
+    }
+
+    function frameContainingWindow(source) {
+        let current = source;
+        for (let depth = 0; current && depth < 16; depth += 1) {
+            let parent;
+            try {
+                parent = current.parent;
+            } catch {
+                return null;
+            }
+            if (parent === window) return findFrameElement(current);
+            if (!parent || parent === current) return null;
+            current = parent;
+        }
+        return null;
+    }
+
+    function recordViewerReport(frame, viewer) {
+        viewerReport = { frame, viewer };
+        if (pendingNativeConversion?.target === frame) {
+            resolvePendingNativeConversion(viewer);
+        }
+    }
+
+    function cancelPendingNativeConversion() {
+        if (!pendingNativeConversion) return;
+        clearTimeout(pendingNativeConversion.timer);
+        pendingNativeConversion = null;
+    }
+
+    function deferNativeConversion(target) {
+        if (pendingNativeConversion?.target === target) return;
+        cancelPendingNativeConversion();
+        pendingNativeConversion = {
+            target,
+            timer: setTimeout(() => resolvePendingNativeConversion(null), 300),
+        };
+    }
+
+    function resolvePendingNativeConversion(viewer) {
+        const pending = pendingNativeConversion;
+        if (!pending) return;
+        cancelPendingNativeConversion();
+        if (!viewer && nativeFullscreenElement() === pending.target) {
+            startNativeConversion(pending.target);
+        }
+    }
+
+    function startNativeConversion(target) {
         const exitPromise = exitNativeDocumentFullscreen();
         if (!exitPromise) return false;
 
         convertingNativeFullscreen = true;
         exitPromise
+            .catch(() => {})
             .then(() => {
                 if (
                     !nativeFullscreenElement() &&
@@ -1520,15 +1630,38 @@
                     enterViewportFullscreen(target);
                 }
             })
-            .catch(() => {})
             .finally(() => {
                 convertingNativeFullscreen = false;
             });
         return true;
     }
 
+    function convertNativeFullscreen() {
+        if (convertingNativeFullscreen) return false;
+
+        const target = nativeFullscreenElement();
+        if (!target || !isVideoRelated(target)) return false;
+
+        let viewer = nativeVideoViewerState(target);
+        if (viewer !== null) {
+            reportNativeVideoViewer(viewer);
+        } else if (viewerReport?.frame === target) {
+            viewer = viewerReport.viewer;
+        }
+        if (viewer) return false;
+        if (viewer === null) {
+            deferNativeConversion(target);
+            return false;
+        }
+        return startNativeConversion(target);
+    }
+
     function handleNativeFullscreenChange(event) {
         if (!event.isTrusted) return;
+        if (!nativeFullscreenElement()) {
+            viewerReport = null;
+            cancelPendingNativeConversion();
+        }
         if (convertingNativeFullscreen || convertNativeFullscreen()) {
             event.stopImmediatePropagation();
         }
@@ -1539,6 +1672,13 @@
         Document.prototype.webkitExitFullscreen;
     const nativeDocumentWebkitCancelFullScreen =
         Document.prototype.webkitCancelFullScreen;
+    const nativeVideoPresentationModeGetter =
+        typeof HTMLVideoElement === "function"
+            ? Object.getOwnPropertyDescriptor(
+                  HTMLVideoElement.prototype,
+                  "webkitPresentationMode",
+              )?.get
+            : undefined;
 
     installFullscreenRequestPatch(Element.prototype, "requestFullscreen");
     installFullscreenRequestPatch(Element.prototype, "webkitRequestFullscreen");

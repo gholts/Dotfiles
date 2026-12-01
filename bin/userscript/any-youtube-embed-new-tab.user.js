@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Embed New Tab Kit
 // @namespace    gholts.youtube-embed.new-tab
-// @version      2026.11.17.2
+// @version      2026.12.02.1
 // @description  Open embedded YouTube videos in a new tab instead of playing inline (Alt+click plays inline).
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0
@@ -34,7 +34,7 @@
     const open = (url) => url && GM_openInTab(url, { active: true, insert: true });
 
     const swallow = (event) => {
-        if (event.altKey) return false;
+        if (event.altKey || document.fullscreenElement || document.webkitFullscreenElement) return false;
         event.preventDefault();
         event.stopImmediatePropagation();
         return true;
