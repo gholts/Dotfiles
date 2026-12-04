@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Temporary Speed Kit
 // @namespace    gholts.temporary-speed.kit
-// @version      2026.11.17.1
+// @version      2026.12.05.1
 // @description  Hold a key to speed up playing videos, release to restore.
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0
 // @homepageURL  https://github.com/Gholts/Dotfiles/tree/main/bin/userscript
-// @updateURL    https://raw.githubusercontent.com/Gholts/Dotfiles/main/bin/userscript/any-temporary-speed-hardened.user.js
-// @downloadURL  https://raw.githubusercontent.com/Gholts/Dotfiles/main/bin/userscript/any-temporary-speed-hardened.user.js
+// @updateURL    https://github.com/Gholts/Dotfiles/releases/download/userscript/any-temporary-speed-hardened.user.js
+// @downloadURL  https://github.com/Gholts/Dotfiles/releases/download/userscript/any-temporary-speed-hardened.user.js
 // @match        *://*/*
 // @grant        GM_setValue
 // @grant        GM_getValue

@@ -1,13 +1,13 @@
 // ==UserScript==
 // @name         Feed Finder Kit
 // @namespace    gholts.feed-finder.kit
-// @version      2026.11.17.1
+// @version      2026.12.05.1
 // @description  Find and copy RSS, Atom, and JSON feeds for the current page.
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0
 // @homepageURL  https://github.com/Gholts/Dotfiles/tree/main/bin/userscript
-// @updateURL    https://raw.githubusercontent.com/Gholts/Dotfiles/main/bin/userscript/any-feed-finder.user.js
-// @downloadURL  https://raw.githubusercontent.com/Gholts/Dotfiles/main/bin/userscript/any-feed-finder.user.js
+// @updateURL    https://github.com/Gholts/Dotfiles/releases/download/userscript/any-feed-finder.user.js
+// @downloadURL  https://github.com/Gholts/Dotfiles/releases/download/userscript/any-feed-finder.user.js
 // @match        *://*/*
 // @connect      *
 // @grant        GM_getValue
@@ -332,8 +332,7 @@
         if (element.localName === "link") {
             isFeed =
                 FEED_TYPE_RE.test(element.type) ||
-                (/\balternate\b/i.test(element.rel) &&
-                    FEED_HREF_RE.test(href));
+                (/\balternate\b/i.test(element.rel) && FEED_HREF_RE.test(href));
         } else {
             const image = element.querySelector("img");
             isFeed =

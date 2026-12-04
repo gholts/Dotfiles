@@ -1,0 +1,33 @@
+export function declareOptions(scope: typeof globalThis): void {
+    scope.AdSignifier = "stitched";
+    scope.ClientID = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+    scope.BackupPlayerTypes = ["embed", "popout", "autoplay"];
+    scope.FallbackPlayerType = "embed";
+    scope.ForceAccessTokenPlayerType = "popout";
+    scope.SkipPlayerReloadOnHevc = false;
+    scope.AlwaysReloadPlayerOnAd = false;
+    scope.ReloadPlayerAfterAd = true;
+    scope.PlayerReloadMinimalRequestsTime = 1500;
+    scope.PlayerReloadMinimalRequestsPlayerIndex = 2;
+    scope.HasTriggeredPlayerReload = false;
+    scope.StreamInfos = {};
+    scope.StreamInfosByUrl = {};
+    scope.GQLDeviceID = null;
+    scope.ClientVersion = null;
+    scope.ClientSession = null;
+    scope.ClientIntegrityHeader = null;
+    scope.AuthorizationHeader = undefined;
+    scope.SimulatedAdsDepth = 0;
+    scope.PlayerBufferingFix = true;
+    scope.PlayerBufferingDelay = 600;
+    scope.PlayerBufferingSameStateCount = 3;
+    scope.PlayerBufferingDangerZone = 1;
+    scope.PlayerBufferingDoPlayerReload = false;
+    scope.PlayerBufferingMinRepeatDelay = 8000;
+    scope.PlayerBufferingPrerollCheckEnabled = false;
+    scope.PlayerBufferingPrerollCheckOffset = 5;
+    scope.V2API = false;
+    scope.IsAdStrippingEnabled = true;
+    scope.AdSegmentCache = new Map();
+    scope.AllSegmentsAreAdSegments = false;
+}
