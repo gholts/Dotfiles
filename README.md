@@ -1,3 +1,17 @@
+## Requirements
+
+```shell
+brew install stow antidote zoxide fzf fd eza bat glow ripgrep neovim tree-sitter-cli node@24 imagemagick-full
+# install formatters
+nvim +'MasonInstall stylua shfmt prettierd taplo'
+# let zsh read configs in .config
+echo 'export ZDOTDIR="${ZDOTDIR:-$HOME/.config/zsh}"' >> ~/.zshenv
+```
+
+Apps: [Ghostty](https://ghostty.org), [Hammerspoon 2](https://www.hammerspoon.org/2/), [Surge](https://nssurge.com), [Alfred](https://www.alfredapp.com), [Tampermonkey](https://www.tampermonkey.net)
+
+## Usage
+
 ```shell
 cd dotfiles
 stow -t "$HOME/.config" .
