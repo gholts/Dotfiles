@@ -32,8 +32,9 @@ for (const name of requested.length ? requested : projects) {
 }
 
 if (!requested.length) {
-    for (const file of new Glob("*.user.js").scanSync(root)) {
-        if (projects.includes(file.replace(/\.user\.js$/, ""))) continue;
-        await Bun.write(`${dist}/${file}`, Bun.file(`${root}/${file}`));
+    for (const path of new Glob("*/*.user.js").scanSync(root)) {
+        const [name, file] = path.split("/");
+        if (file !== `${name}.user.js`) continue;
+        await Bun.write(`${dist}/${file}`, Bun.file(`${root}/${path}`));
     }
 }
