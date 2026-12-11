@@ -197,7 +197,7 @@
 				<key>skipuniversalaction</key>
 				<true/>
 				<key>subtext</key>
-				<string>SSH hosts • ⌘↩ requires nvim + oil.nvim</string>
+				<string>SSH hosts • ⌘↩ requires nvim 0.13+</string>
 				<key>title</key>
 				<string>Quick Remote: SSH</string>
 				<key>type</key>
@@ -253,9 +253,9 @@
 						<key>matchmode</key>
 						<integer>0</integer>
 						<key>matchstring</key>
-						<string>oil</string>
+						<string>nvim</string>
 						<key>outputlabel</key>
-						<string>Neovim Oil SSH</string>
+						<string>Neovim SSH</string>
 						<key>uid</key>
 						<string>47947BEF-E43D-479C-AE01-80F6725A68B7</string>
 					</dict>
@@ -374,15 +374,13 @@
 ## Actions
 
 - SSH Return → `ssh` in Alfred's default terminal.
-- SSH Command-Return → `nvim oil-ssh://user@host/` in Alfred's default terminal.
+- SSH Command-Return → `nvim '+connect ssh://host'` in Alfred's default terminal.
 - VNC Return → `/usr/bin/open` selected URL.
 
 ## Command-Return dependencies
 
-- Neovim (`nvim`)
-- `oil.nvim`
-
-Both must exist in terminal `PATH`.
+- Neovim 0.13+ (`nvim`) in terminal `PATH`
+- Key-based SSH authentication
 
 ## VNC configuration
 
@@ -489,7 +487,7 @@ Add one saved VNC URL per line. Passwords remain functional but stay masked in A
 		<string>manual_vnc_addresses</string>
 	</array>
 	<key>version</key>
-	<string>1.1.2</string>
+	<string>1.2.0</string>
 	<key>webaddress</key>
 	<string></string>
 </dict>

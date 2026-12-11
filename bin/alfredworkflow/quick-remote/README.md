@@ -11,15 +11,13 @@ Fast SSH and VNC launcher for Alfred 5.
 ## Actions
 
 - SSH Return → `ssh` in Alfred's default terminal.
-- SSH Command-Return → `nvim oil-ssh://user@host/` in Alfred's default terminal.
+- SSH Command-Return → `nvim '+connect ssh://host'` in Alfred's default terminal.
 - VNC Return → `/usr/bin/open` selected URL.
 
 ## Command-Return dependencies
 
-- Neovim (`nvim`)
-- [oil.nvim](https://github.com/stevearc/oil.nvim)
-
-Both must exist in terminal `PATH`.
+- Neovim 0.13+ (`nvim`) in terminal `PATH`
+- Key-based SSH authentication
 
 ## Configuration
 

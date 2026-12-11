@@ -62,9 +62,9 @@ if ($mode eq 'remote' || $mode eq 'ssh') {
             variables => { remote_type => 'ssh' },
             mods      => {
                 cmd => {
-                    arg       => shell_quote('oil-ssh://' . $alias . '/'),
-                    subtitle  => 'Open with Neovim Oil over SSH  •  Requires nvim + oil.nvim',
-                    variables => { remote_type => 'oil' },
+                    arg       => shell_quote('+connect ssh://' . $alias),
+                    subtitle  => 'Open Neovim over SSH  •  Requires nvim 0.13+',
+                    variables => { remote_type => 'nvim' },
                 },
             },
         };
