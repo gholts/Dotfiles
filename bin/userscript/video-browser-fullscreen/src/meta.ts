@@ -4,7 +4,7 @@ const RELEASE =
 export const HEADER = `// ==UserScript==
 // @name         Video Browser Fullscreen Kit
 // @namespace    gholts.video-browser-fullscreen.kit
-// @version      2026.12.05.1
+// @version      2026.12.11.1
 // @description  Keep macOS video fullscreen inside the browser window and preserve rapid play/pause clicks.
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0

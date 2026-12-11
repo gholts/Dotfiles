@@ -1,5 +1,6 @@
 import {
     frameLooksVideoRelated,
+    frameMayHostVideo,
     isElement,
     isVideo,
     shadowRootOf,
@@ -181,7 +182,7 @@ export function recordUserActivation(event: UIEvent): void {
 
     activationGeneration += 1;
     lastActivationEventTime = event.timeStamp;
-    if (hasParentFrame()) {
+    if (hasParentFrame() && frameMayHostVideo()) {
         propagateFrameActivation(createFrameRequestId());
     }
 }

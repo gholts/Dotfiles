@@ -45,10 +45,15 @@ const FULLSCREEN_CSS = `
             display: none !important;
         }
 
+        html[${ROOT_ATTR}~="root"],
+        html[${ROOT_ATTR}~="body"] body {
+            overflow: hidden !important;
+        }
+
         html[${ROOT_ATTR}],
         html[${ROOT_ATTR}] body {
-            overflow: hidden !important;
             overscroll-behavior: none !important;
+            scrollbar-width: none !important;
         }
     `;
 

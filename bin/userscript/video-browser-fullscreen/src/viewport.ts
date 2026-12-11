@@ -44,10 +44,37 @@ export interface FullscreenState {
     childWindow: Window | null;
     focusBefore: Element | null;
     frameLoadListener: (() => void) | null;
+    pageKey: string;
     popoverToggleListener: (() => void) | null;
+    scrollLock: string;
     scrollPositions: ScrollPosition[];
     frameRequestId: string | null;
+    wholeDocument: boolean;
 }
+
+const FULLSCREEN_STYLES: Record<string, string> = {
+    "background-color": "#000",
+    border: "0",
+    "border-radius": "0",
+    bottom: "0",
+    "box-sizing": "border-box",
+    height: "100dvh",
+    left: "0",
+    margin: "0",
+    "max-height": "none",
+    "max-width": "none",
+    "min-height": "0",
+    "min-width": "0",
+    overflow: "hidden",
+    "overscroll-behavior": "contain",
+    padding: "0",
+    position: "fixed",
+    right: "0",
+    top: "0",
+    transform: "none",
+    width: "100vw",
+    "z-index": MAX_Z_INDEX,
+};
 
 export let active: FullscreenState | null = null;
 let styleObserver: MutationObserver | null = null;
@@ -94,6 +121,30 @@ function observeFullscreenStyles(state: FullscreenState): void {
     } catch {
         styleObserver = null;
     }
+}
+
+function viewportScrollLock(): string {
+    try {
+        const rootStyle = getComputedStyle(document.documentElement);
+        if (
+            document.body &&
+            rootStyle.overflowX === "visible" &&
+            rootStyle.overflowY === "visible"
+        ) {
+            return "body";
+        }
+        if (
+            document.body &&
+            getComputedStyle(document.body).overflowY !== "visible"
+        ) {
+            return "root body";
+        }
+    } catch {}
+    return "root";
+}
+
+function currentPageKey(): string {
+    return location.pathname + location.search;
 }
 
 function captureScrollPositions(target: Element): ScrollPosition[] {
@@ -184,6 +235,7 @@ export function decorateFullscreenVideos(
     state: FullscreenState,
     root: Node = state.target,
 ): void {
+    if (state.wholeDocument) return;
     visitVideos(root, (video) => {
         forceInlinePlayback(video);
         decorateFullscreenVideo(state, video);
@@ -236,6 +288,7 @@ function observeFrameNavigation(state: FullscreenState): void {
 
 export function maintainActiveFullscreen(state: FullscreenState): void {
     if (active !== state || !state.target.isConnected) return;
+    if (state.wholeDocument) return;
 
     const currentRoot = state.target.getRootNode?.() || document;
     if (currentRoot !== state.root) {
@@ -248,8 +301,8 @@ export function maintainActiveFullscreen(state: FullscreenState): void {
     if (!state.target.hasAttribute(TARGET_ATTR)) {
         state.target.setAttribute(TARGET_ATTR, "");
     }
-    if (!document.documentElement.hasAttribute(ROOT_ATTR)) {
-        document.documentElement.setAttribute(ROOT_ATTR, "");
+    if (document.documentElement.getAttribute(ROOT_ATTR) !== state.scrollLock) {
+        document.documentElement.setAttribute(ROOT_ATTR, state.scrollLock);
     }
 
     if (!state.popover) return;
@@ -288,8 +341,9 @@ export function enterViewportFullscreen(
     }
     if (active) exitViewportFullscreen();
 
+    const wholeDocument = target === document.documentElement;
     const root = target.getRootNode?.() || document;
-    const focusBefore = focusedElement();
+    const focusBefore = wholeDocument ? null : focusedElement();
     const scrollPositions = captureScrollPositions(target);
     ensureStyles(document);
     if (root !== document) ensureStyles(root);
@@ -299,32 +353,16 @@ export function enterViewportFullscreen(
         document.documentElement,
         ROOT_ATTR,
     );
-    const targetStyles = saveAndSetStyles(target, {
-        "background-color": "#000",
-        border: "0",
-        "border-radius": "0",
-        bottom: "0",
-        "box-sizing": "border-box",
-        height: "100dvh",
-        left: "0",
-        margin: "0",
-        "max-height": "none",
-        "max-width": "none",
-        "min-height": "0",
-        "min-width": "0",
-        overflow: "hidden",
-        padding: "0",
-        position: "fixed",
-        right: "0",
-        top: "0",
-        transform: "none",
-        width: "100vw",
-        "z-index": MAX_Z_INDEX,
-    });
+    const scrollLock = wholeDocument ? "" : viewportScrollLock();
+    let targetStyles: SavedStyle[] = [];
+    let popover: PopoverState | null = null;
 
-    target.setAttribute(TARGET_ATTR, "");
-    document.documentElement.setAttribute(ROOT_ATTR, "");
-    const popover = putInTopLayer(target);
+    if (!wholeDocument) {
+        targetStyles = saveAndSetStyles(target, FULLSCREEN_STYLES);
+        target.setAttribute(TARGET_ATTR, "");
+        document.documentElement.setAttribute(ROOT_ATTR, scrollLock);
+        popover = putInTopLayer(target);
+    }
 
     const state: FullscreenState = {
         popover,
@@ -337,15 +375,18 @@ export function enterViewportFullscreen(
         childWindow: frameLink?.childWindow || null,
         focusBefore,
         frameLoadListener: null,
+        pageKey: currentPageKey(),
         popoverToggleListener: null,
+        scrollLock,
         scrollPositions,
         frameRequestId:
             frameLink?.frameRequestId ||
             (hasParentFrame() ? createFrameRequestId() : null),
+        wholeDocument,
     };
     decorateFullscreenVideos(state);
     active = state;
-    observeFullscreenStyles(state);
+    if (!wholeDocument) observeFullscreenStyles(state);
     observeFrameNavigation(state);
     observePopoverState(state);
     propagateFrameEnter(state);
@@ -353,7 +394,7 @@ export function enterViewportFullscreen(
     queueMicrotask(() => {
         if (active !== state) return;
         dispatchFullscreenChange(target);
-        focusFullscreenPlayer(state);
+        if (!wholeDocument) focusFullscreenPlayer(state);
     });
     return true;
 }
@@ -382,7 +423,7 @@ export function exitViewportFullscreen({
         document.documentElement,
         ROOT_ATTR,
         state.rootAttribute,
-        "",
+        state.scrollLock,
     );
     for (const [video, snapshot] of state.videoAttributes) {
         restoreAttribute(video, TARGET_ATTR, snapshot, "");
@@ -400,9 +441,12 @@ export function exitViewportFullscreen({
         if (active) return;
 
         restoreFullscreenFocus(state);
+        if (currentPageKey() !== state.pageKey) return;
         restoreScrollPositions(state.scrollPositions);
         requestAnimationFrame(() => {
-            if (!active) restoreScrollPositions(state.scrollPositions);
+            if (!active && currentPageKey() === state.pageKey) {
+                restoreScrollPositions(state.scrollPositions);
+            }
         });
     });
     return true;

@@ -81,7 +81,14 @@ function start(): void {
     document.addEventListener(
         "keydown",
         (event) => {
-            if (event.key !== "Escape") return;
+            if (
+                event.key !== "Escape" ||
+                !event.isTrusted ||
+                event.isComposing ||
+                event.keyCode === 229
+            ) {
+                return;
+            }
 
             if (active) {
                 event.preventDefault();
@@ -108,6 +115,9 @@ function start(): void {
         passive: false,
     });
     window.addEventListener("message", handleFrameMessage, true);
+    window.addEventListener("pagehide", () => {
+        exitViewportFullscreen();
+    });
 
     document.addEventListener(
         "fullscreenchange",

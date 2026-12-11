@@ -161,6 +161,9 @@ function installFullscreenRequestPatch(
         name,
         (original) =>
             function (this: StyledElement) {
+                if (active?.target === this) {
+                    return window.Promise.resolve();
+                }
                 if (!isVideoRelated(this)) {
                     return original.apply(this, arguments);
                 }
@@ -229,10 +232,16 @@ export function installFullscreenPatches(): void {
     patchFullscreenGetter(Document.prototype, "fullscreenElement", true);
     patchFullscreenGetter(Document.prototype, "webkitFullscreenElement", true);
     patchFullscreenGetter(
+        Document.prototype,
+        "webkitCurrentFullScreenElement",
+        true,
+    );
+    patchFullscreenGetter(
         typeof ShadowRoot === "function" ? ShadowRoot.prototype : null,
         "fullscreenElement",
     );
     patchFullscreenBooleanGetter(Document.prototype, "webkitIsFullScreen");
+    patchFullscreenBooleanGetter(Document.prototype, "fullscreen");
 
     if (pageWindow) {
         installFullscreenRequestPatch(

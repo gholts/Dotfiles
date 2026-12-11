@@ -1,4 +1,11 @@
-import { isElement, isVideo, shadowRootOf, visitVideos } from "./dom";
+import {
+    isContainerNode,
+    isElement,
+    isVideo,
+    noteVideo,
+    shadowRootOf,
+    visitVideos,
+} from "./dom";
 import { ROOT_ATTR, TARGET_ATTR } from "./env";
 import { ensureStyles, styleElements } from "./styles";
 import {
@@ -14,6 +21,7 @@ let observer: MutationObserver | null = null;
 
 export function forceInlinePlayback(video: unknown): void {
     if (!isVideo(video)) return;
+    noteVideo();
     if (!video.hasAttribute("playsinline")) {
         video.setAttribute("playsinline", "");
     }
@@ -39,7 +47,7 @@ export function ensureInlinePlayback(root: Node | null | undefined): boolean {
 }
 
 function observeShadowRoots(root: Node | null | undefined): void {
-    if (!root) return;
+    if (!root || !isContainerNode(root)) return;
 
     if (isElement(root)) {
         const ownShadowRoot = shadowRootOf(root);
@@ -89,10 +97,12 @@ export function observeRoot(root: Node | null | undefined): void {
 
 export function startObserver(): void {
     observer = new MutationObserver((records) => {
+        const styledRoots = new Set<Node>([document]);
+
         for (const record of records) {
             const recordRoot = record.target.getRootNode?.();
             if (recordRoot && styleElements.has(recordRoot)) {
-                ensureStyles(recordRoot);
+                styledRoots.add(recordRoot);
             }
 
             if (record.type === "attributes") {
@@ -119,14 +129,14 @@ export function startObserver(): void {
             }
             for (const node of record.addedNodes) {
                 if (ensureInlinePlayback(node) && recordRoot) {
-                    ensureStyles(recordRoot);
+                    styledRoots.add(recordRoot);
                 }
                 observeShadowRoots(node);
                 if (active) decorateFullscreenVideos(active, node);
             }
         }
 
-        ensureStyles(document);
+        for (const root of styledRoots) ensureStyles(root);
         if (active && !active.target.isConnected) {
             exitViewportFullscreen();
         } else if (active) {

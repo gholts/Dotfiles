@@ -4,6 +4,20 @@ export type FrameElement = HTMLIFrameElement | HTMLFrameElement;
 
 export const shadowRoots = new WeakMap<Element, ShadowRoot>();
 
+let videoSeen = false;
+
+export function noteVideo(): void {
+    videoSeen = true;
+}
+
+export function frameMayHostVideo(): boolean {
+    try {
+        return videoSeen || Boolean(document.querySelector("iframe, frame"));
+    } catch {
+        return videoSeen;
+    }
+}
+
 export function isElement(value: unknown): value is Element {
     return (value && (value as Node).nodeType === Node.ELEMENT_NODE) as boolean;
 }
@@ -21,6 +35,15 @@ export function isFrameElement(value: unknown): value is FrameElement {
             value instanceof HTMLIFrameElement) ||
         (typeof HTMLFrameElement === "function" &&
             value instanceof HTMLFrameElement)
+    );
+}
+
+export function isContainerNode(value: Node | null | undefined): boolean {
+    const type = value?.nodeType;
+    return (
+        type === Node.ELEMENT_NODE ||
+        type === Node.DOCUMENT_NODE ||
+        type === Node.DOCUMENT_FRAGMENT_NODE
     );
 }
 
@@ -66,7 +89,7 @@ export function visitElements(
     callback: (element: Element) => boolean,
     seenRoots = new Set<Node>(),
 ): boolean {
-    if (!root || seenRoots.has(root)) return false;
+    if (!root || !isContainerNode(root) || seenRoots.has(root)) return false;
     seenRoots.add(root);
 
     if (isElement(root) && callback(root)) return true;
