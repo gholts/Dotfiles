@@ -1,0 +1,11 @@
+{
+  "$schema" : "file:///Applications/microphile.app/Contents/Resources/settings.schema.json",
+  "correction" : true,
+  "device" : "builtin",
+  "engine" : "whisper",
+  "history" : true,
+  "hotkey" : "rightOption",
+  "lists" : true,
+  "recentInMenu" : false,
+  "smartSpacing" : true
+}

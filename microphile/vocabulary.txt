@@ -1,0 +1,52 @@
+Astra
+BetterTouchTool
+Codex
+Hammerspoon
+iOS
+macOS
+ponte
+sgponte
+sol
+Superwhisper
+Surge
+Tailscale
+WeChat
+Keyboard Maestro
+iPadOS
+watchOS
+visionOS
+Claude
+Claude Code
+Anthropic
+Opus
+Sonnet
+Haiku
+Fable
+Mythos
+ChatGPT
+OpenAI
+GPT
+Sora
+Gemini
+Gemma
+DeepMind
+Qwen
+DeepSeek
+Kimi
+Llama
+Mistral
+Grok
+xAI
+Copilot
+Perplexity
+Whisper
+Parakeet
+Cohere
+Hugging Face
+Ollama
+LM Studio
+MLX
+Midjourney
+ElevenLabs
+nix
+lol
