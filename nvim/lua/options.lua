@@ -18,6 +18,9 @@ o.expandtab = true -- make <Tab> actually type space
 ------------------------------------------------------------------
 o.autocomplete = false -- native autocomplete
 o.clipboard = "unnamedplus" -- make (y),(p) directly work with system clipboard
+if vim.env.NVIM_APPNAME == "nvim-remote" then
+	g.clipboard = "osc52"
+end
 o.smartindent = true -- like smart indent
 o.ignorecase = true
 o.smartcase = true -- like smart auto case insensitive

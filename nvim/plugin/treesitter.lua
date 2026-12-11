@@ -37,9 +37,11 @@ local treesitter = {
 	["surge.ruleset"] = "surge",
 }
 
-require("nvim-treesitter").install(vim.tbl_values(treesitter))
--- Update Surge only when its pinned revision changes.
-require("nvim-treesitter").update({ "surge" })
+if vim.fn.executable("tree-sitter") == 1 then
+	require("nvim-treesitter").install(vim.tbl_values(treesitter))
+	-- Update Surge only when its pinned revision changes.
+	require("nvim-treesitter").update({ "surge" })
+end
 
 vim.api.nvim_create_autocmd("FileType", {
 	pattern = vim.tbl_keys(treesitter),

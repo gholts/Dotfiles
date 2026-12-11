@@ -1,9 +1,8 @@
+vim.opt.messagesopt:append("timeout:3000")
+
 require("vim._core.ui2").enable({
 	enable = true,
-	msg = {
-		targets = "msg",
-		msg = { timeout = 3000 },
-	},
+	msg = { targets = "msg" },
 })
 
 vim.api.nvim_create_autocmd("FileType", {

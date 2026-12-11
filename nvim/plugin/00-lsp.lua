@@ -107,8 +107,8 @@ for name, config in pairs(lsp_servers_config) do
 	vim.lsp.config(name, config)
 end
 
-require("mason-lspconfig").setup({ ensure_installed = mason_servers })
-vim.lsp.enable(vim.tbl_keys(lsp_servers_config))
+require("mason-lspconfig").setup({ ensure_installed = vim.fn.executable("npm") == 1 and mason_servers or {} })
+vim.lsp.enable("surge")
 
 ---------------------------------------------------------------cmp
 require("cmp-tailwind-colors").setup({

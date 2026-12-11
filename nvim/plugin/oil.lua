@@ -17,13 +17,9 @@ require("oil").setup({
 	progress = {
 		border = "single",
 	},
-	ssh = {
-		border = "single",
-	},
 	keymaps_help = {
 		border = "single",
 	},
-	extra_scp_args = { "-O" },
 	view_options = {
 		show_hidden = true,
 		is_hidden_file = function(name)
@@ -35,6 +31,18 @@ require("oil").setup({
 		end,
 	},
 })
+
+if vim.v.startreason == "remote-ssh" then
+	vim.api.nvim_create_autocmd("VimEnter", {
+		nested = true,
+		once = true,
+		callback = function()
+			if vim.fn.argc() == 0 then
+				require("oil").open()
+			end
+		end,
+	})
+end
 
 vim.api.nvim_create_autocmd("FileType", {
 	pattern = "oil_preview",

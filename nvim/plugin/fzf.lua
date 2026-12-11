@@ -25,7 +25,9 @@ fzf.setup({
 	-- Unsaved and terminal buffers need Neovim's buffer previewer.
 	buffers = { previewer = "builtin" },
 })
-fzf.register_ui_select()
+if vim.fn.executable("fzf") == 1 then
+	fzf.register_ui_select()
+end
 
 -- Neovim consumes APC packets; forward only silent graphics from fzf buffers.
 vim.api.nvim_create_autocmd("TermRequest", {
