@@ -6,6 +6,7 @@
   "history" : true,
   "hotkey" : "rightOption",
   "lists" : true,
+  "playback" : "lower",
   "recentInMenu" : false,
   "smartSpacing" : true
 }
