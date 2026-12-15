@@ -1,17 +1,20 @@
 import { patchAuthHeaders } from "./auth";
-import { ensureBulkPanel } from "./bulk";
+import { syncBulkPanel } from "./components/bulk-panel";
+import { addPostBlockButton } from "./components/post-button";
+import { addRowBlockButton } from "./components/row-button";
 import {
     BLOCKED_PROFILE_SCREEN_ATTR,
-    HIDDEN_SUGGESTION_ATTR,
+    HIDDEN_ROW_ATTR,
     INSTANCE_MARK,
     PANEL_ID,
     POST_BUTTON_ATTR,
-    POST_BUTTON_WRAPPER_ATTR,
+    POST_SLOT_ATTR,
+    ROW_ACTIONS_ATTR,
+    ROW_BUTTON_ATTR,
     STYLE_ID,
-    SUGGESTION_ACTIONS_ATTR,
-    SUGGESTION_BLOCK_ATTR,
     SUPPRESSED_NOTICE_ATTR,
     TOAST_ID,
+    USER_CELL,
     VIEW_POSTS_CLICKED_ATTR,
 } from "./constants";
 import {
@@ -20,10 +23,11 @@ import {
     installUnblockGuard,
     suppressBlockNotices,
 } from "./guards";
-import { addPostBlockButton } from "./posts";
+import { pages } from "./pages";
+import type { BulkSurface } from "./pages/types";
+import { registerMenu, unregisterMenu } from "./settings";
 import { bulk, instance, pageWindow, previousInstance } from "./state";
 import { injectStyles } from "./styles";
-import { addSuggestionBlockButton } from "./suggestions";
 import { toastTimer } from "./toast";
 
 function scanPage(): void {
@@ -33,15 +37,21 @@ function scanPage(): void {
     cancelVisibleUnblockConfirmations();
     bypassBlockedProfileScreen();
     suppressBlockNotices();
-    for (const article of document.querySelectorAll(
-        'article[data-testid="tweet"]',
-    )) {
-        addPostBlockButton(article);
+
+    let surface: BulkSurface | null = null;
+    for (const page of pages) {
+        if (!page.match(location.pathname)) continue;
+        for (const article of page.posts?.() ?? []) {
+            addPostBlockButton(article);
+        }
+        for (const root of page.rows?.() ?? []) {
+            for (const cell of root.querySelectorAll(USER_CELL)) {
+                addRowBlockButton(cell, Boolean(page.hideBlockedRows));
+            }
+        }
+        surface ||= page.bulk?.() ?? null;
     }
-    for (const cell of document.querySelectorAll('[data-testid="UserCell"]')) {
-        addSuggestionBlockButton(cell);
-    }
-    ensureBulkPanel();
+    syncBulkPanel(surface);
 }
 
 function scheduleScan(): void {
@@ -51,12 +61,9 @@ function scheduleScan(): void {
 
 function startUi(): void {
     if (instance.disposed) return;
-    if (!document.documentElement) {
-        pageWindow.setTimeout(startUi, 0);
-        return;
-    }
     instance.domReadyHandler = null;
     installUnblockGuard();
+    registerMenu(scheduleScan);
     scanPage();
     instance.observer = new MutationObserver(scheduleScan);
     instance.observer.observe(document.documentElement, {
@@ -67,15 +74,15 @@ function startUi(): void {
 
 function cleanupInjectedUi(): void {
     for (const element of document.querySelectorAll(
-        `[${POST_BUTTON_WRAPPER_ATTR}], [${POST_BUTTON_ATTR}], [${SUGGESTION_BLOCK_ATTR}]`,
+        `[${POST_SLOT_ATTR}], [${POST_BUTTON_ATTR}], [${ROW_BUTTON_ATTR}]`,
     )) {
         element.remove();
     }
     for (const element of document.querySelectorAll(
-        `[${SUGGESTION_ACTIONS_ATTR}], [${HIDDEN_SUGGESTION_ATTR}], [${BLOCKED_PROFILE_SCREEN_ATTR}], [${VIEW_POSTS_CLICKED_ATTR}], [${SUPPRESSED_NOTICE_ATTR}]`,
+        `[${ROW_ACTIONS_ATTR}], [${HIDDEN_ROW_ATTR}], [${BLOCKED_PROFILE_SCREEN_ATTR}], [${VIEW_POSTS_CLICKED_ATTR}], [${SUPPRESSED_NOTICE_ATTR}]`,
     )) {
-        element.removeAttribute(SUGGESTION_ACTIONS_ATTR);
-        element.removeAttribute(HIDDEN_SUGGESTION_ATTR);
+        element.removeAttribute(ROW_ACTIONS_ATTR);
+        element.removeAttribute(HIDDEN_ROW_ATTR);
         element.removeAttribute(BLOCKED_PROFILE_SCREEN_ATTR);
         element.removeAttribute(VIEW_POSTS_CLICKED_ATTR);
         element.removeAttribute(SUPPRESSED_NOTICE_ATTR);
@@ -90,6 +97,7 @@ export function disposeInstance(): void {
     instance.disposed = true;
     bulk.cancelled = true;
     pageWindow.clearTimeout(toastTimer);
+    unregisterMenu();
 
     if (instance.scanFrameId) {
         pageWindow.cancelAnimationFrame(instance.scanFrameId);

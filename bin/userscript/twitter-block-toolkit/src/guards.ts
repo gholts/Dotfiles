@@ -1,6 +1,7 @@
 import {
     BLOCK_NOTICE,
     BLOCKED_PROFILE_SCREEN_ATTR,
+    POST_ARTICLE,
     SUPPRESSED_NOTICE_ATTR,
     VIEW_POSTS_CLICKED_ATTR,
 } from "./constants";
@@ -12,8 +13,7 @@ export function suppressBlockNotices(): void {
     )) {
         const text = (cell.textContent || "").replace(/\s+/g, " ").trim();
         const isBlockNotice =
-            text === BLOCK_NOTICE &&
-            !cell.querySelector('article[data-testid="tweet"]');
+            text === BLOCK_NOTICE && !cell.querySelector(POST_ARTICLE);
         cell.toggleAttribute(SUPPRESSED_NOTICE_ATTR, isBlockNotice);
     }
 }
