@@ -1,11 +1,13 @@
+-------------------------------------------------------performance
 local ts = vim.treesitter
 
+---------------------------------------------------------------cmp
 -- nvim-cmp builds an actual line context just to reset it to an empty sentinel.
 -- Clone a clean sentinel instead, with independent caches and fresh identity/time.
 local context = require("cmp.context")
+local next_id = require("cmp.utils.misc").id
 local empty = context.empty()
 empty.cursor_line, empty.cursor_before_line, empty.cursor_after_line = "", "", ""
-local next_id = require("cmp.utils.misc").id
 context.empty = function()
 	local result = vim.deepcopy(empty)
 	result.id = next_id("cmp.context.new")
@@ -14,35 +16,32 @@ context.empty = function()
 	return result
 end
 
--- Bound automatic bracket searches; the default can block each redraw for 300 ms.
-vim.g.matchparen_timeout = 20
-vim.g.matchparen_insert_timeout = 10
-
+--------------------------------------------------------hipatterns
 -- MiniHipatterns' configured patterns otherwise test every byte of long lines.
 -- Find literal candidates first, then apply the original pattern at that position.
 -- Anchoring retains word boundaries, capture positions, and string.find's return values.
 local find = string.find
-local prefixes = {
+local literals = {
 	["%f[%w]()FIX()%f[%W]"] = "FIX",
 	["%f[%w]()TODO()%f[%W]"] = "TODO",
 	["%f[%w]()NOTE()%f[%W]"] = "NOTE",
 	["#%x%x%x%x%x%x%f[%X]"] = "#",
 }
 string.find = function(text, pattern, init, plain)
-	local prefix = not plain and prefixes[pattern]
-	if not prefix then
+	local literal = not plain and literals[pattern]
+	if not literal then
 		return find(text, pattern, init, plain)
 	end
-	local pos = find(text, prefix, init, true)
+	local pos = find(text, literal, init, true)
 	while pos do
 		if find(text, "^" .. pattern, pos) then
 			return find(text, "^" .. pattern, pos)
 		end
-		pos = find(text, prefix, pos + 1, true)
+		pos = find(text, literal, pos + 1, true)
 	end
-	return nil
 end
 
+---------------------------------------------treesitter_injections
 -- Do not scan an entire syntax tree for injections whose parsers cannot be loaded.
 -- Keep dynamic languages, filenames, conditional rules, and available targets intact.
 local function available(lang)
@@ -50,39 +49,32 @@ local function available(lang)
 	return ok and loaded
 end
 
+local function needs_injections(query)
+	if
+		vim.list_contains(query.captures, "injection.language")
+		or vim.list_contains(query.captures, "injection.filename")
+	then
+		return true
+	end
+	for _, directives in pairs(query.info.patterns) do
+		local name, key, lang = unpack(directives[1])
+		if #directives ~= 1 or name ~= "set!" or key ~= "injection.language" or type(lang) ~= "string" then
+			return true
+		end
+		lang = lang:gsub("%s+", ""):lower():gsub("-", "_")
+		if available(lang) or available(ts.language.get_lang(lang) or lang) then
+			return true
+		end
+	end
+	return false
+end
+
 local LanguageTree = require("vim.treesitter.languagetree")
-local new_tree = LanguageTree.new
+local new = LanguageTree.new
 LanguageTree.new = function(...)
-	local tree = new_tree(...)
-	local query = tree._injection_query
-	if not query then
-		return tree
+	local tree = new(...)
+	if tree._injection_query and not needs_injections(tree._injection_query) then
+		tree._injection_query = nil
 	end
-	for _, capture in ipairs(query.captures) do
-		if capture == "injection.language" or capture == "injection.filename" then
-			return tree
-		end
-	end
-	for _, predicates in pairs(query.info.patterns) do
-		local directive = predicates[1]
-		if
-			#predicates ~= 1
-			or directive[1] ~= "set!"
-			or directive[2] ~= "injection.language"
-			or type(directive[3]) ~= "string"
-		then
-			return tree
-		end
-		local lang = directive[3]:gsub("%s+", ""):lower():gsub("-", "_")
-		if available(lang) then
-			return tree
-		end
-		local alias = ts.language.get_lang(lang)
-		if alias and alias ~= lang and available(alias) then
-			return tree
-		end
-	end
-	-- A pattern without directives cannot set a language; dynamic captures were checked above.
-	tree._injection_query = nil
 	return tree
 end

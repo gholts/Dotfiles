@@ -1,12 +1,10 @@
+-------------------------------------------------------------bento
 require("bento").setup({
 	lock_char = "",
-	ui = {
-		floating = {
-			minimal_menu = "dashed",
-		},
-	},
+	ui = { floating = { minimal_menu = "dashed" } },
 })
 
+--------------------------------------------------------------keys
 local api = require("bento.api")
 
 api.register_expand_key(";")
@@ -15,20 +13,19 @@ api.register_collapse_key("<Esc>")
 api.register_prev_page_key("[")
 api.register_next_page_key("]")
 
-local actions = {
-	open = { "<CR>", "DiagnosticVirtualTextHint" },
-	delete = { "<BS>", "DiagnosticVirtualTextError" },
-	vsplit = { "|", "DiagnosticVirtualTextInfo" },
-	split = { "_", "DiagnosticVirtualTextInfo" },
-	lock = { "*", "DiagnosticVirtualTextWarn" },
-}
-
-for name, opts in pairs(actions) do
+-----------------------------------------------------------actions
+-- name = { key, color }
+for name, spec in pairs({
+	open = { "<CR>", "Hint" },
+	delete = { "<BS>", "Error" },
+	vsplit = { "|", "Info" },
+	split = { "_", "Info" },
+	lock = { "*", "Warn" },
+}) do
 	api.register_action(name, {
-		key = opts[1],
+		key = spec[1],
 		action = api.actions[name],
-		hl = opts[2],
+		hl = "DiagnosticVirtualText" .. spec[2],
 	})
 end
-
 api.set_default_action("open")
