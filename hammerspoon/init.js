@@ -14,26 +14,25 @@ function moveToUnit(win, screen, x, y, w, h) {
   win.moveAndResize(new HSRect(f.x + f.w * x, f.y + f.h * y, f.w * w, f.h * h));
 }
 
-hs.hotkey.bind(
-  hyper,
-  ",",
-  withFocusedWindow((win) => moveToUnit(win, win.screen, 0, 0, 0.5, 1)),
-);
-hs.hotkey.bind(
-  hyper,
-  ".",
-  withFocusedWindow((win) => moveToUnit(win, win.screen, 0.5, 0, 0.5, 1)),
-);
-hs.hotkey.bind(
-  hyper,
-  "/",
-  withFocusedWindow((win) => moveToUnit(win, win.screen, 0, 0, 1, 1)),
-);
-hs.hotkey.bind(
-  hyper,
-  "p",
-  withFocusedWindow((win) => moveToUnit(win, win.screen.next(), 0, 0, 1, 1)),
-);
+function tile(win, path, x, w) {
+  const app = win.application;
+  if (!app || !app.selectMenuItemByPath(["Window", ...path]))
+    moveToUnit(win, win.screen, x, 0, w, 1);
+}
+
+const left = (win) => tile(win, ["Move & Resize", "Left"], 0, 0.5);
+const right = (win) => tile(win, ["Move & Resize", "Right"], 0.5, 0.5);
+const fill = (win) => tile(win, ["Fill"], 0, 1);
+
+function fillOnNextScreen(win) {
+  moveToUnit(win, win.screen.next(), 0, 0, 1, 1);
+  hs.timer.doAfter(0.25, () => fill(win));
+}
+
+hs.hotkey.bind(hyper, ",", withFocusedWindow(left));
+hs.hotkey.bind(hyper, ".", withFocusedWindow(right));
+hs.hotkey.bind(hyper, "/", withFocusedWindow(fill));
+hs.hotkey.bind(hyper, "p", withFocusedWindow(fillOnNextScreen));
 
 function systemKey(key) {
   return () => hs.eventtap.systemKeyStroke(key);
