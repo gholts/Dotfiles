@@ -1,0 +1,8 @@
+[user]
+	name = Indirection Limited Liability Co.
+	email = noreply@indirecture.com
+	signingkey = /Users/gholts/.ssh/id_ed25519_indirecture_signing.pub
+[commit]
+	gpgsign = true
+[gpg]
+	format = ssh

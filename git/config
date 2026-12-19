@@ -20,3 +20,5 @@
 	format = ssh
 [gpg "ssh"]
 	allowedSignersFile = /Users/gholts/.ssh/allowed_signers
+[alias]
+	llc-use = config --local include.path ~/.config/git/llc
