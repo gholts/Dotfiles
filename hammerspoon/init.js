@@ -60,23 +60,6 @@ hs.hotkey.bind(["cmd", "shift"], "f1", () => {
   );
 });
 
-const airpodsScript =
-  hs.appinfo.configDir + "/scripts/airpods-mode.applescript";
-let airpodsTask = null;
-
-function airpodsMode(index) {
-  return () => {
-    if (airpodsTask && airpodsTask.isRunning) return;
-    airpodsTask = hs.task
-      .create("/usr/bin/osascript", [airpodsScript, String(index)])
-      .start();
-  };
-}
-
-hs.hotkey.bind(["shift"], "f10", airpodsMode(4));
-hs.hotkey.bind(["shift"], "f11", airpodsMode(3));
-hs.hotkey.bind(["shift"], "f12", airpodsMode(2));
-
 const finderBundleID = "com.apple.finder";
 
 async function finderCopyPath() {
