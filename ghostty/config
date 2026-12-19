@@ -16,6 +16,7 @@ window-save-state = always
 window-padding-balance = true
 window-colorspace = display-p3
 macos-titlebar-proxy-icon = hidden
+macos-titlebar-style = tabs
 #----------------------------------------------------quick_terminal
 quick-terminal-position = bottom
 quick-terminal-screen = main
