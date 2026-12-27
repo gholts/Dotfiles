@@ -44,7 +44,6 @@ end, {
 	"chrishrb/gx.nvim",
 	"abecodes/tabout.nvim",
 	"chaoren/vim-wordmotion",
-	"sphamba/smear-cursor.nvim",
 	"mbbill/undotree",
 }))
 

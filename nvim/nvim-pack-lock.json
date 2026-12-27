@@ -76,10 +76,6 @@
       "rev": "cd6523a0836d6e8ee823d343149fd06c7b71fdde",
       "src": "https://github.com/nyoom-engineering/oxocarbon.nvim"
     },
-    "smear-cursor.nvim": {
-      "rev": "ddd99b36308bcbe67c507e388423d779107f2bd5",
-      "src": "https://github.com/sphamba/smear-cursor.nvim"
-    },
     "tabout.nvim": {
       "rev": "9a3499480a8e53dcaa665e2836f287e3b7764009",
       "src": "https://github.com/abecodes/tabout.nvim"
