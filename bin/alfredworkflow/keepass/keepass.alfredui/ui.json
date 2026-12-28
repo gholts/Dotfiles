@@ -1,0 +1,75 @@
+{
+  "bundleid": "com.gholts.keepass",
+  "log": { "level": "none", "console": false, "internal": false },
+  "variablesconfig": {
+    "uuid": { "src": "args[0]" }
+  },
+  "window": {
+    "root": {
+      "type": "view",
+      "layout": "border",
+      "padding": 8,
+      "events": [
+        { "triggers": "preload", "action": { "type": "script", "src": "../keepass", "args": ["view", "{var:uuid}"] } },
+        { "triggers": "launched", "action": { "type": "script", "src": "../keepass", "args": ["load", "{var:uuid}"], "async": true } }
+      ],
+      "shortcuts": [
+        { "shortcut": "↩", "action": { "type": "json", "src": { "finish": { "args": "{var:uuid}", "variables": { "action": "{value:fields.selected.action}", "field": "{value:fields.selected.field}" } } } } },
+        { "shortcut": "⌘C", "action": { "type": "json", "src": { "finish": { "args": "{var:uuid}", "variables": { "action": "{value:fields.selected.action}", "field": "{value:fields.selected.field}" } } } } },
+        { "shortcut": "↓", "action": { "type": "function", "src": "fields", "args": "selectdown" } },
+        { "shortcut": "↑", "action": { "type": "function", "src": "fields", "args": "selectup" } },
+        { "shortcut": "␣", "action": { "type": "script", "src": "../keepass", "args": ["reveal", "{var:uuid}", "{value:fields.selected.field}", "{value:fields.selected.shown}"] } }
+      ],
+      "components": [
+        {
+          "constraints": { "region": "top" },
+          "type": "view",
+          "layout": "inline",
+          "direction": "horizontal",
+          "spacing": 12,
+          "padding": 8,
+          "components": [
+            { "type": "imageview", "image": { "type": "file", "src": "../icon.png" }, "constraints": { "size": { "width": 40, "height": 40 }, "position": "centre" } },
+            {
+              "type": "view",
+              "layout": "inline",
+              "direction": "vertical",
+              "spacing": 2,
+              "constraints": { "position": "left", "stretch": "horizontal" },
+              "components": [
+                { "id": "title", "type": "label", "text": "", "font": { "size": 20, "weight": "medium" } },
+                { "id": "group", "type": "label", "text": "", "colour": "secondaryLabelColor", "font": { "size": 13 } }
+              ]
+            }
+          ]
+        },
+        {
+          "constraints": { "region": "centre", "size": { "height": 40 } },
+          "id": "fields",
+          "type": "dataview",
+          "focus": true,
+          "behaviour": { "selection": { "wrap": "vertical" } },
+          "cell": {
+            "height": 40,
+            "init": { "cell.background": null, "label.colour": "secondaryLabelColor", "value.colour": null },
+            "selected": { "cell.background": "alfredSelectedResultBackgroundColor", "label.colour": "alfredSelectedResultTextColor", "value.colour": "alfredSelectedResultTextColor" },
+            "root": {
+              "id": "cell",
+              "type": "view",
+              "layout": "stack",
+              "cornerradius": 8,
+              "components": [
+                { "id": "label", "type": "label", "font": { "size": 13 }, "constraints": { "position": "left", "size": { "width": 128 }, "insets": { "left": 12 } } },
+                { "id": "value", "type": "label", "linebreak": "truncatemiddle", "constraints": { "position": "left", "stretch": "horizontal", "insets": { "left": 148, "right": 12 } } }
+              ]
+            }
+          },
+          "data": { "src": [] },
+          "events": [
+            { "triggers": "doubleclicked", "action": { "type": "json", "src": { "finish": { "args": "{var:uuid}", "variables": { "action": "{value:fields.selected.action}", "field": "{value:fields.selected.field}" } } } } }
+          ]
+        }
+      ]
+    }
+  }
+}
