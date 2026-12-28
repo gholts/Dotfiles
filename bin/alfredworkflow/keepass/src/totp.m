@@ -1,0 +1,201 @@
+@import CommonCrypto;
+@import Foundation;
+
+#include "totp.h"
+
+typedef struct {
+    NSMutableData *key;
+    uint32_t digits, period;
+    CCHmacAlgorithm algorithm;
+    size_t macLength;
+    BOOL steam;
+} TotpSettings;
+
+static NSDictionary<NSString *, NSString *> *queryItems(NSString *query) {
+    NSMutableDictionary *items = keyedDictionary();
+    NSArray *pairs = [query componentsSeparatedByString:@"&"];
+    if (pairs.count > 64) return nil;
+    for (NSString *pair in pairs) {
+        NSRange eq = [pair rangeOfString:@"="];
+        NSString *name = eq.location == NSNotFound ? pair : [pair substringToIndex:eq.location];
+        NSString *value = eq.location == NSNotFound ? @"" : [pair substringFromIndex:eq.location + 1];
+        name = [[name stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByRemovingPercentEncoding] ?: name;
+        value = [[value stringByReplacingOccurrencesOfString:@"+" withString:@" "] stringByRemovingPercentEncoding] ?: value;
+        if (name.length && !items[name]) items[name] = value;
+    }
+    return items;
+}
+
+static void setAlgorithm(TotpSettings *t, NSString *name) {
+    name = name.uppercaseString;
+    if ([name isEqualToString:@"SHA512"] || [name isEqualToString:@"HMAC-SHA-512"]) {
+        t->algorithm = kCCHmacAlgSHA512;
+        t->macLength = 64;
+    } else if ([name isEqualToString:@"SHA256"] || [name isEqualToString:@"HMAC-SHA-256"]) {
+        t->algorithm = kCCHmacAlgSHA256;
+        t->macLength = 32;
+    } else {
+        t->algorithm = kCCHmacAlgSHA1;
+        t->macLength = 20;
+    }
+}
+
+static uint32_t parseUInt(NSString *s) {
+    NSString *trimmed = [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    NSScanner *scanner = [NSScanner scannerWithString:trimmed];
+    unsigned long long value = 0;
+    if (![scanner scanUnsignedLongLong:&value] || !scanner.atEnd || value > UINT32_MAX) return 0;
+    return (uint32_t)value;
+}
+
+static NSMutableData *base32(NSString *text) {
+    NSMutableData *out = [NSMutableData data];
+    uint64_t acc = 0;
+    int bits = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        unichar ch = [text characterAtIndex:i];
+        if (ch == '0') ch = 'O';
+        else if (ch == '1') ch = 'L';
+        else if (ch == '8') ch = 'B';
+        int v;
+        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+        else if (ch >= 'a' && ch <= 'z') v = ch - 'a';
+        else if (ch >= '2' && ch <= '7') v = ch - '2' + 26;
+        else continue;
+        acc = (acc << 5 | (uint64_t)v) & 0xFFFF;
+        bits += 5;
+        if (bits >= 8) {
+            bits -= 8;
+            uint8_t byte = (uint8_t)(acc >> bits);
+            [out appendBytes:&byte length:1];
+        }
+    }
+    acc = 0;
+    return out;
+}
+
+static NSArray<NSString *> *keePassSecretKeys(void) {
+    return @[@"TimeOtp-Secret", @"TimeOtp-Secret-Hex", @"TimeOtp-Secret-Base32", @"TimeOtp-Secret-Base64"];
+}
+
+static NSMutableData *keePassSecret(NSDictionary<NSString *, NSString *> *strings) {
+    for (NSString *name in keePassSecretKeys()) {
+        NSString *text = strings[name];
+        if (!text.length) continue;
+        if ([name isEqualToString:@"TimeOtp-Secret"]) return [[text dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        if ([name isEqualToString:@"TimeOtp-Secret-Base32"]) return base32(text);
+        NSMutableData *bytes = [[[[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+            componentsJoinedByString:@""] dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        NSMutableData *out = [NSMutableData dataWithLength:bytes.length + 1];
+        size_t used = 0;
+        BOOL ok = [name isEqualToString:@"TimeOtp-Secret-Hex"] ? decodeHexBytes(bytes.bytes, bytes.length, out.mutableBytes, &used)
+                                                                : decodeBase64Bytes(bytes.bytes, bytes.length, out.mutableBytes, &used);
+        wipe(bytes.mutableBytes, bytes.length);
+        if (!ok) {
+            wipe(out.mutableBytes, out.length);
+            return [NSMutableData data];
+        }
+        out.length = used;
+        return out;
+    }
+    return nil;
+}
+
+static BOOL keePassTotp(NSDictionary<NSString *, NSString *> *strings, TotpSettings *t) {
+    NSString *length = strings[@"TimeOtp-Length"], *period = strings[@"TimeOtp-Period"], *algorithm = strings[@"TimeOtp-Algorithm"];
+    if (length.length && ((t->digits = parseUInt(length)) < 1 || t->digits > 8)) return NO;
+    if (period.length && ((t->period = parseUInt(period)) < 1 || t->period > 86400)) return NO;
+    if (algorithm.length) {
+        NSString *name = [algorithm stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].uppercaseString;
+        if (![@[@"HMAC-SHA-1", @"HMAC-SHA-256", @"HMAC-SHA-512"] containsObject:name]) return NO;
+        setAlgorithm(t, name);
+    }
+    t->key = keePassSecret(strings);
+    return t->key.length > 0;
+}
+
+static BOOL totpSettings(NSDictionary<NSString *, NSString *> *strings, TotpSettings *t) {
+    NSString *raw = strings[@"TOTP Settings"], *key = strings[@"TOTP Seed"];
+    *t = (TotpSettings){.digits = 6, .period = 30};
+    setAlgorithm(t, @"SHA1");
+    BOOL keePass = NO;
+    for (NSString *name in keePassSecretKeys()) keePass = keePass || strings[name].length > 0;
+    if (!raw && !strings[@"otp"] && keePass) return keePassTotp(strings, t);
+    NSString *secret = key ?: @"";
+    NSDictionary *items = nil;
+    if (!raw) {
+        raw = strings[@"otp"];
+        key = nil;
+        secret = @"";
+        if (!raw) return NO;
+    }
+    if (!raw.length && !key.length) return NO;
+    if ([raw rangeOfString:@"otpauth://" options:NSCaseInsensitiveSearch | NSAnchoredSearch].location != NSNotFound) {
+        NSRange q = [raw rangeOfString:@"?"];
+        items = queryItems(q.location == NSNotFound ? @"" : [raw substringFromIndex:q.location + 1]);
+        secret = items[@"secret"] ?: @"";
+        t->steam = [items[@"encoder"] isEqualToString:@"steam"];
+        if (t->steam) t->digits = 5;
+        if (items[@"digits"]) t->digits = parseUInt(items[@"digits"]);
+        if (items[@"period"]) t->period = parseUInt(items[@"period"]);
+        if (items[@"algorithm"]) setAlgorithm(t, items[@"algorithm"]);
+    } else if ((items = queryItems(raw))[@"key"]) {
+        secret = items[@"key"];
+        if (items[@"size"]) t->digits = parseUInt(items[@"size"]);
+        if (items[@"step"]) t->period = parseUInt(items[@"step"]);
+        if (items[@"otpHashMode"]) setAlgorithm(t, items[@"otpHashMode"]);
+    } else {
+        if (!key.length) return NO;
+        NSArray *parts = [raw componentsSeparatedByString:@";"];
+        if (parts.count >= 2) {
+            if ([parts[1] isEqualToString:@"S"]) {
+                t->steam = YES;
+                t->digits = 5;
+            } else {
+                t->period = parseUInt(parts[0]);
+                t->digits = parseUInt(parts[1]);
+            }
+        }
+    }
+    t->digits = MAX(1u, MIN(t->digits, 10u));
+    t->period = MAX(1u, MIN(t->period, 86400u));
+    t->key = base32(secret);
+    return t->key.length > 0;
+}
+
+NSString *totpCode(NSDictionary<NSString *, NSString *> *strings, time_t now) {
+    TotpSettings t;
+    BOOL ok = totpSettings(strings, &t);
+    if (!ok) {
+        wipe(t.key.mutableBytes, t.key.length);
+        return nil;
+    }
+    uint8_t counter[8];
+    uint64_t step = (uint64_t)now / t.period;
+    for (int i = 0; i < 8; i++) counter[i] = (uint8_t)(step >> (56 - 8 * i));
+    uint8_t mac[64];
+    CCHmac(t.algorithm, t.key.bytes, t.key.length, counter, 8, mac);
+    wipe(t.key.mutableBytes, t.key.length);
+    unsigned offset = mac[t.macLength - 1] & 0x0F;
+    uint64_t binary = ((uint64_t)(mac[offset] & 0x7F) << 24) | ((uint64_t)mac[offset + 1] << 16) |
+                      ((uint64_t)mac[offset + 2] << 8) | mac[offset + 3];
+    wipe(mac, sizeof mac);
+    NSString *alphabet = t.steam ? @"23456789BCDFGHJKMNPQRTVWXY" : @"0123456789";
+    uint64_t base = alphabet.length, power = 1;
+    for (uint32_t i = 0; i < t.digits; i++) power *= base;
+    uint64_t value = binary % power;
+    unichar chars[10];
+    for (uint32_t i = 0; i < t.digits; i++) {
+        uint32_t position = t.steam ? i : t.digits - 1 - i;
+        chars[position] = [alphabet characterAtIndex:(NSUInteger)(value % base)];
+        value /= base;
+    }
+    return [NSString stringWithCharacters:chars length:t.digits];
+}
+
+BOOL hasTotp(NSDictionary<NSString *, NSString *> *strings) {
+    TotpSettings t;
+    BOOL ok = totpSettings(strings, &t);
+    wipe(t.key.mutableBytes, t.key.length);
+    return ok;
+}

@@ -1,0 +1,81 @@
+@import Foundation;
+#include <time.h>
+
+#include "fields.h"
+#include "refs.h"
+#include "totp.h"
+
+static NSSet<NSString *> *standardKeys(void) {
+    static NSSet *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        keys = [NSSet setWithArray:@[@"Title", @"UserName", @"Password", @"URL", @"Notes", @"otp", @"TOTP Seed",
+                                     @"TOTP Settings", @"TimeOtp-Secret", @"TimeOtp-Secret-Hex", @"TimeOtp-Secret-Base32",
+                                     @"TimeOtp-Secret-Base64", @"TimeOtp-Algorithm", @"TimeOtp-Length", @"TimeOtp-Period"]];
+    });
+    return keys;
+}
+
+BOOL isSecretKey(KPEntry *e, NSString *key) {
+    return [e.protectedKeys containsObject:key] || [key hasPrefix:@"HmacOtp-"] || [key hasPrefix:@"TimeOtp-Secret"] ||
+           hasReference(e.strings[key]);
+}
+
+NSString *fieldID(NSString *name) {
+    NSData *bytes = [name dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data;
+    uint8_t digest[32];
+    sha256(bytes.bytes, bytes.length, digest);
+    return hex(digest, 32);
+}
+
+NSString *clip(NSString *text, NSUInteger length) {
+    if (text.length <= length) return text;
+    return [text substringToIndex:[text rangeOfComposedCharacterSequenceAtIndex:length].location];
+}
+
+NSArray<NSString *> *customKeys(KPEntry *e) {
+    NSMutableArray *names = [NSMutableArray array];
+    for (NSString *name in e.strings)
+        if (![standardKeys() containsObject:name]) [names addObject:name];
+    [names sortUsingSelector:@selector(localizedStandardCompare:)];
+    return names.count > 256 ? [names subarrayWithRange:NSMakeRange(0, 256)] : names;
+}
+
+NSString *customKey(KPEntry *e, NSString *identifier) {
+    for (NSString *name in e.strings)
+        if (![standardKeys() containsObject:name] && [fieldID(name) isEqualToString:identifier]) return name;
+    return nil;
+}
+
+NSString *attachmentNamed(KPEntry *e, NSString *identifier) {
+    for (NSString *name in e.attachmentNames)
+        if ([fieldID(name) isEqualToString:identifier]) return name;
+    return nil;
+}
+
+NSString *secretValue(KPDatabase *db, KPEntry *e, NSString *field, BOOL *secret, NSString **error) {
+    NSDictionary *s = e.strings;
+    NSDictionary *keys = @{@"password": @"Password", @"username": @"UserName", @"url": @"URL", @"notes": @"Notes"};
+    NSString *key = keys[field];
+    if ([field hasPrefix:@"attribute:"]) key = customKey(e, [field substringFromIndex:10]);
+    if (key) {
+        *secret = [field isEqualToString:@"password"] || isSecretKey(e, key);
+        NSString *value = resolve(db, s[key] ?: @"");
+        if (!value) fail(error, @"This field's references can't be resolved.");
+        return value;
+    }
+    if ([field isEqualToString:@"totp"] || [field isEqualToString:@"totp-password"]) {
+        *secret = YES;
+        NSString *code = totpCode(s, time(NULL));
+        if (!code) {
+            fail(error, @"This entry has no valid TOTP.");
+            return nil;
+        }
+        if ([field isEqualToString:@"totp"]) return code;
+        NSString *password = resolve(db, s[@"Password"] ?: @"");
+        if (!password) fail(error, @"This field's references can't be resolved.");
+        return password ? [code stringByAppendingString:password] : nil;
+    }
+    fail(error, @"This field no longer exists.");
+    return nil;
+}
