@@ -215,16 +215,20 @@ static BOOL isTrue(NSString *value) {
                [[self ancestor:2] isEqualToString:@"Meta"]) {
         NSData *data = plain;
         NSString *identifier = self.attributes[@"ID"];
-        BOOL ok = data != nil;
+        BOOL ok = data != nil, tooLarge = NO;
         if (ok && identifier && !self.pool[identifier] && self.pool.count >= maxBinaries) {
             wipe(plain.mutableBytes, plain.length);
             [self overflow:parser];
             return;
         }
         if (ok && identifier) {
-            if (isTrue(self.attributes[@"Compressed"])) {
+            if (data.length && isTrue(self.attributes[@"Compressed"])) {
                 Buffer out = {0};
-                ok = gunzip(data.bytes, data.length, &out, NULL) && out.n <= maxPayloadSize - self.poolBytes;
+                ok = gunzip(data.bytes, data.length, &out, &tooLarge);
+                if (ok && out.n > maxPayloadSize - self.poolBytes) {
+                    tooLarge = YES;
+                    ok = NO;
+                }
                 if (ok) {
                     self.poolBytes += out.n;
                     self.pool[identifier] = [NSData dataWithBytes:out.p length:out.n];
@@ -232,6 +236,7 @@ static BOOL isTrue(NSString *value) {
                 bufferFree(&out);
             } else {
                 ok = data.length <= maxPayloadSize - self.poolBytes;
+                tooLarge = !ok;
                 if (ok) {
                     self.poolBytes += data.length;
                     self.pool[identifier] = data;
@@ -241,7 +246,7 @@ static BOOL isTrue(NSString *value) {
         }
         if (!ok) {
             if (plain) wipe(plain.mutableBytes, plain.length);
-            if (data) self.overLimit = YES;
+            if (tooLarge) self.overLimit = YES;
             [self abort:parser];
             return;
         }
