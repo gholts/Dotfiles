@@ -161,7 +161,7 @@ static BOOL readHeader(Cursor *c, BOOL kdbx4, Header *h, NSString **error) {
             if (seen & (1u << field)) return fail(error, msgCorrupt);
             seen |= 1u << field;
         }
-        NSData *data = field == 8 ? nil : [NSData dataWithBytes:p length:size];
+        NSData *data = field == 4 || field == 5 || field == 7 || field == 9 || field == 11 ? [NSData dataWithBytes:p length:size] : nil;
         switch (field) {
             case 0:
                 return YES;
@@ -226,7 +226,10 @@ static BOOL decrypt(const uint8_t cipher[16], const uint8_t key[32], NSData *iv,
         size_t moved = 0;
         CCCryptorStatus status = CCCrypt(kCCDecrypt, kCCAlgorithmAES, kCCOptionPKCS7Padding, key, 32, iv.bytes, in, n,
                                          out->p, out->cap, &moved);
-        if (status != kCCSuccess) return fail(error, msgCorrupt);
+        if (status != kCCSuccess) {
+            wipe(out->p, out->cap);
+            return fail(error, msgCorrupt);
+        }
         out->n = moved;
         return YES;
     }

@@ -112,6 +112,7 @@ static CFHashCode keyedHash(const void *value) {
     if (!chars) return (CFHashCode)length;
     CFStringGetCharacters(string, CFRangeMake(0, length), chars);
     CFHashCode h = (CFHashCode)sipHash(key, (const uint8_t *)chars, (size_t)length * sizeof(UniChar));
+    wipe(chars, (size_t)length * sizeof(UniChar));
     if (chars != small) free(chars);
     return h;
 }

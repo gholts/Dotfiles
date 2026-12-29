@@ -338,6 +338,7 @@ NSData *keyFileKey(NSString *path, NSString **error) {
         uint8_t head[4096];
         ssize_t got = pread(fd, head, sizeof head, 0);
         BOOL root = got > 0 && keyFileRoot(head, (size_t)got);
+        wipe(head, sizeof head);
         NSData *key = got > 0 && !root ? hashedKeyFile(fd) : nil;
         close(fd);
         if (!key) fail(error, root ? @"This key file's format isn't supported." : @"The key file can't be read.");
