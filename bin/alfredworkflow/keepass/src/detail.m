@@ -37,12 +37,9 @@ static NSString *oneLine(NSString *text) {
 
 static NSMutableArray *rows(NSDictionary *e, NSDictionary<NSString *, NSString *> *values) {
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSArray *f in @[@[@"username", @"Username"], @[@"password", @"Password"]]) {
-        BOOL secret = [f[0] isEqualToString:@"password"] ? [e[@"password"] boolValue] : isHidden(e, f[0]);
-        NSString *value = [f[0] isEqualToString:@"password"] ? @"" : e[f[0]];
-        if (secret) [rows addObject:row(f[0], f[1], mask, @"copy", YES, NO)];
-        else if (value.length) [rows addObject:row(f[0], f[1], value, @"copy", NO, NO)];
-    }
+    if (isHidden(e, @"username")) [rows addObject:row(@"username", @"Username", mask, @"copy", YES, NO)];
+    else if ([e[@"username"] length]) [rows addObject:row(@"username", @"Username", e[@"username"], @"copy", NO, NO)];
+    if ([e[@"password"] boolValue]) [rows addObject:row(@"password", @"Password", mask, @"copy", YES, NO)];
     if ([e[@"hasUrl"] boolValue]) {
         BOOL secret = values ? !values[@"url"] : isHidden(e, @"url");
         NSString *value = secret ? mask : values ? values[@"url"] : [e[@"host"] length] ? e[@"host"] : mask;

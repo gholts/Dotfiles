@@ -1,8 +1,6 @@
 @import CommonCrypto;
 @import Foundation;
-#include <dirent.h>
 #include <fcntl.h>
-#include <signal.h>
 #include <sys/acl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -46,8 +44,6 @@ static const size_t indexOverhead = 85;
 
 @end
 
-static BOOL sameFile(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
-
 static BOOL unchanged(const struct stat *a, const struct stat *b) {
     return sameFile(a, b) && a->st_size == b->st_size && a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
            a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec && a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
@@ -71,9 +67,9 @@ static BOOL withoutACL(int fd) {
     return !acl && errno == ENOENT;
 }
 
-static BOOL privateFile(int fd, struct stat *st, mode_t mode) {
+static BOOL privateFile(int fd, struct stat *st) {
     return fd >= 0 && !fstat(fd, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() && st->st_nlink == 1 &&
-           !(st->st_mode & 07777 & ~mode) && withoutACL(fd);
+           !(st->st_mode & 07177) && withoutACL(fd);
 }
 
 static BOOL ownedDirectory(int fd, struct stat *st, mode_t forbidden) {
@@ -131,12 +127,7 @@ static void openCache(KPInputs *in) {
 
 static BOOL lockCache(KPInputs *in) {
     if (in->root < 0) return NO;
-    sigset_t block;
-    sigemptyset(&block);
-    sigaddset(&block, SIGTERM);
-    sigaddset(&block, SIGINT);
-    sigaddset(&block, SIGHUP);
-    sigprocmask(SIG_BLOCK, &block, &in->signals);
+    blockSignals(&in->signals);
     if (!flock(in->root, LOCK_EX | LOCK_NB)) return YES;
     sigprocmask(SIG_SETMASK, &in->signals, NULL);
     return NO;
@@ -147,26 +138,26 @@ static void unlockCache(KPInputs *in) {
     sigprocmask(SIG_SETMASK, &in->signals, NULL);
 }
 
-static BOOL replaceable(KPInputs *in, int dir, const char *name, const struct stat *seen) {
+static BOOL isFile(KPInputs *in, const char *name, const struct stat *seen) {
     struct stat st;
-    return stable(in) && !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
-           st.st_uid == getuid() && (!seen || sameFile(&st, seen)) && !sameFile(&st, &in->stats[0]) && !sameFile(&st, &in->stats[1]);
+    return !fstatat(in->slot, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_nlink == 1 && sameFile(&st, seen);
 }
 
-static BOOL isFile(int dir, const char *name, const struct stat *seen) {
+static BOOL replaceable(KPInputs *in, const char *name, const struct stat *seen) {
     struct stat st;
-    return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_nlink == 1 && sameFile(&st, seen);
+    return stable(in) && !fstatat(in->slot, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+           st.st_uid == getuid() && sameFile(&st, seen) && !sameFile(&st, &in->stats[0]) && !sameFile(&st, &in->stats[1]);
 }
 
-static void freshName(char name[48], const char *prefix) { snprintf(name, 48, "%s%s", prefix, NSUUID.UUID.UUIDString.UTF8String); }
+static void freshName(char name[48]) { snprintf(name, 48, ".tmp.%s", NSUUID.UUID.UUIDString.UTF8String); }
 
-static void removeFile(KPInputs *in, int dir, const char *name, const struct stat *seen) {
+static void removeIndex(KPInputs *in) {
     if (!lockCache(in)) return;
     char moved[48];
-    freshName(moved, dir == in->root ? ".index." : ".tmp.");
-    if (replaceable(in, dir, name, seen) && !renameatx_np(dir, name, dir, moved, RENAME_EXCL)) {
-        if (isFile(dir, moved, seen)) unlinkat(dir, moved, 0);
-        else renameatx_np(dir, moved, dir, name, RENAME_EXCL);
+    freshName(moved);
+    if (replaceable(in, "index", &in->index) && !renameatx_np(in->slot, "index", in->slot, moved, RENAME_EXCL)) {
+        if (isFile(in, moved, &in->index)) unlinkat(in->slot, moved, 0);
+        else renameatx_np(in->slot, moved, in->slot, "index", RENAME_EXCL);
     }
     unlockCache(in);
 }
@@ -225,23 +216,18 @@ static BOOL isHexID(id value, NSUInteger length) {
     return YES;
 }
 
-static BOOL validNames(id list, NSUInteger keys) {
+static BOOL validNames(id list) {
     if (!isKind(list, NSArray.class) || [list count] > 256) return NO;
     for (id a in list)
-        if (!isKind(a, NSDictionary.class) || [a count] != keys || !isText(a[@"name"], 256) || !isHexID(a[@"id"], 64) ||
-            (keys == 3 && !isFlag(a[@"protected"])))
-            return NO;
+        if (!isKind(a, NSDictionary.class) || [a count] != 2 || !isText(a[@"name"], 256) || !isHexID(a[@"id"], 64)) return NO;
     return YES;
 }
 
-static BOOL validEntry(id e, NSMutableSet *seen, BOOL legacy) {
-    NSString *address = legacy ? @"url" : @"host";
-    NSArray *texts = @[@"title", @"username", @"tags", address];
-    NSArray *flags = legacy ? @[@"password", @"notes", @"notesProtected", @"totp"] : @[@"password", @"notes", @"hasUrl"];
-    if (!isKind(e, NSDictionary.class) || [e count] != texts.count + flags.count + 5) return NO;
-    for (NSString *key in texts)
+static BOOL validEntry(id e, NSMutableSet *seen) {
+    if (!isKind(e, NSDictionary.class) || [e count] != 12) return NO;
+    for (NSString *key in @[@"title", @"username", @"tags", @"host"])
         if (!isText(e[key], maxIndexedLength)) return NO;
-    for (NSString *key in flags)
+    for (NSString *key in @[@"password", @"notes", @"hasUrl"])
         if (!isFlag(e[key])) return NO;
     if (!isHexID(e[@"uuid"], 32) || [seen containsObject:e[@"uuid"]]) return NO;
     [seen addObject:e[@"uuid"]];
@@ -251,17 +237,17 @@ static BOOL validEntry(id e, NSMutableSet *seen, BOOL legacy) {
         if (!isText(name, 256)) return NO;
     for (id name in e[@"hidden"]) {
         if (!isKind(name, NSString.class) || ![@[@"title", @"username", @"url"] containsObject:name]) return NO;
-        if ([e[[name isEqualToString:@"url"] ? address : name] length]) return NO;
+        if ([e[[name isEqualToString:@"url"] ? @"host" : name] length]) return NO;
     }
-    if (!legacy && [e[@"host"] length] && e[@"hasUrl"] != (id)kCFBooleanTrue) return NO;
-    return validNames(e[@"attributes"], legacy ? 3 : 2) && validNames(e[@"attachments"], 2);
+    if ([e[@"host"] length] && e[@"hasUrl"] != (id)kCFBooleanTrue) return NO;
+    return validNames(e[@"attributes"]) && validNames(e[@"attachments"]);
 }
 
-static BOOL validEntries(id entries, BOOL legacy) {
+static BOOL validEntries(id entries) {
     if (!isKind(entries, NSArray.class) || [entries count] > maxEntries) return NO;
     NSMutableSet *seen = keyedSet();
     for (id e in entries)
-        if (!validEntry(e, seen, legacy)) return NO;
+        if (!validEntry(e, seen)) return NO;
     return YES;
 }
 
@@ -317,13 +303,8 @@ static void indexTag(KPInputs *in, const uint8_t mac[32], const uint8_t *file, s
     for (int i = 0; i < 2; i++) {
         NSData *path = [in->paths[i] dataUsingEncoding:NSUTF8StringEncoding];
         const struct stat *st = &in->stats[i];
-        int64_t values[7] = {st->st_dev,
-                             (int64_t)st->st_ino,
-                             st->st_size,
-                             st->st_mtimespec.tv_sec,
-                             st->st_mtimespec.tv_nsec,
-                             st->st_ctimespec.tv_sec,
-                             st->st_ctimespec.tv_nsec};
+        int64_t values[7] = {st->st_dev, (int64_t)st->st_ino, st->st_size, st->st_mtimespec.tv_sec, st->st_mtimespec.tv_nsec,
+                             st->st_ctimespec.tv_sec, st->st_ctimespec.tv_nsec};
         put32(field, (uint32_t)path.length);
         [associated appendBytes:field length:4];
         [associated appendData:path];
@@ -363,7 +344,7 @@ static BOOL readIndex(KPInputs *in, Buffer *b, BOOL whole) {
     if (in->slot < 0) return NO;
     int fd = openat(in->slot, "index", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     struct stat st = {0};
-    BOOL found = privateFile(fd, &st, 0600) && (uint64_t)st.st_size >= indexOverhead && (uint64_t)st.st_size <= maxCacheSize &&
+    BOOL found = privateFile(fd, &st) && (uint64_t)st.st_size >= indexOverhead && (uint64_t)st.st_size <= maxCacheSize &&
                  readAll(fd, b, maxCacheSize) && b->n == (size_t)st.st_size && !memcmp(b->p, indexMagic, sizeof indexMagic);
     if (fd >= 0) close(fd);
     BOOL ok = found && in->hasHeader && indexCrypt(in, b, whole ? b->n - 84 : 1, NO);
@@ -372,19 +353,8 @@ static BOOL readIndex(KPInputs *in, Buffer *b, BOOL whole) {
     return ok && b->p[52] <= 1 && (!whole || (b->n > indexOverhead + 1 && b->p[53] == '[' && b->p[54]));
 }
 
-static BOOL writeAll(int fd, const uint8_t *p, size_t left) {
-    while (left) {
-        ssize_t wrote = write(fd, p, left);
-        if (wrote < 0 && errno == EINTR) continue;
-        if (wrote <= 0) return NO;
-        p += wrote;
-        left -= (size_t)wrote;
-    }
-    return YES;
-}
-
 static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
-    if (in->slot < 0 || !in->hasHeader || !validEntries(entries, NO)) return YES;
+    if (in->slot < 0 || !in->hasHeader || !validEntries(entries)) return YES;
     Buffer b = {0};
     @autoreleasepool {
         NSData *json = [NSJSONSerialization dataWithJSONObject:entries options:0 error:nil];
@@ -398,22 +368,21 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
     }
     indexCrypt(in, &b, b.n - 84, YES);
     char name[48];
-    freshName(name, ".tmp.");
+    freshName(name);
     if (lockCache(in)) {
         struct stat made, st;
         uint8_t magic[sizeof indexMagic];
         int old = openat(in->slot, "index", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), code = errno;
         BOOL absent = old < 0 && code == ENOENT;
-        BOOL ok = stable(in) && (absent || (privateFile(old, &st, 0600) && readAt(old, magic, sizeof magic, 0) &&
+        BOOL ok = stable(in) && (absent || (privateFile(old, &st) && readAt(old, magic, sizeof magic, 0) &&
                                             !memcmp(magic, indexMagic, sizeof magic)));
         int fd = ok ? openat(in->slot, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
         if (fd >= 0 && !fstat(fd, &made)) {
-            ok = writeAll(fd, b.p, b.n) && !fsync(fd) && replaceable(in, in->slot, name, &made) &&
-                 (absent || replaceable(in, in->slot, "index", &st)) &&
+            ok = writeAll(fd, b.p, b.n) && !fsync(fd) && replaceable(in, name, &made) && (absent || replaceable(in, "index", &st)) &&
                  !renameatx_np(in->slot, name, in->slot, "index", absent ? RENAME_EXCL : RENAME_SWAP);
-            BOOL swapped = ok && !absent && isFile(in->slot, name, &st);
+            BOOL swapped = ok && !absent && isFile(in, name, &st);
             if (ok && !absent && !swapped) renameatx_np(in->slot, name, in->slot, "index", RENAME_SWAP);
-            if (isFile(in->slot, name, swapped ? &st : &made)) unlinkat(in->slot, name, 0);
+            if (isFile(in, name, swapped ? &st : &made)) unlinkat(in->slot, name, 0);
         }
         if (fd >= 0) close(fd);
         if (old >= 0) close(old);
@@ -421,44 +390,6 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
     }
     bufferFree(&b);
     return YES;
-}
-
-static BOOL legacyIndex(int dir, const char *name, struct stat *st) {
-    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
-    Buffer b = {0};
-    struct stat after;
-    BOOL ok = privateFile(fd, st, 0700) && st->st_size > 0 && (uint64_t)st->st_size <= maxCacheSize && readAll(fd, &b, maxCacheSize) &&
-              b.n == (size_t)st->st_size && !fstat(fd, &after) && unchanged(st, &after);
-    if (fd >= 0) close(fd);
-    @autoreleasepool {
-        NSDictionary *cache = ok ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:b.p length:b.n freeWhenDone:NO]
-                                                                     options:0
-                                                                       error:nil]
-                                 : nil;
-        ok = isKind(cache, NSDictionary.class) && cache.count == 3 && isKind(cache[@"key"], NSString.class) &&
-             [cache[@"key"] hasPrefix:@"4|"] && isFlag(cache[@"emptyPassword"]) && validEntries(cache[@"entries"], YES);
-    }
-    bufferFree(&b);
-    return ok;
-}
-
-static void retireLegacy(KPInputs *in) {
-    if (in->root < 0) return;
-    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithObject:@"index.json"];
-    int scan = openat(in->root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    DIR *d = scan < 0 ? NULL : fdopendir(scan);
-    if (!d && scan >= 0) close(scan);
-    struct dirent *item;
-    while (d && (item = readdir(d))) {
-        NSString *name = @(item->d_name);
-        NSString *uuid = name.length == 43 && [name hasPrefix:@".index."] ? [name substringFromIndex:7] : nil;
-        if (uuid && [[[NSUUID alloc] initWithUUIDString:uuid].UUIDString isEqualToString:uuid]) [names addObject:name];
-    }
-    if (d) closedir(d);
-    for (NSString *name in names) {
-        struct stat st;
-        if (legacyIndex(in->root, name.fileSystemRepresentation, &st)) removeFile(in, in->root, name.fileSystemRepresentation, &st);
-    }
 }
 
 __attribute__((ns_returns_retained)) static KPInputs *openInputs(NSString **error) {
@@ -486,13 +417,12 @@ __attribute__((ns_returns_retained)) static KPInputs *openInputs(NSString **erro
     if (!keyFileKey(in->fds[1], &in->stats[1], in->key, error)) return nil;
     in->hasHeader = databaseHeader(in->fds[0], in->header);
     openCache(in);
-    retireLegacy(in);
     return in;
 }
 
 static KPDatabase *unlock(KPInputs *in, BOOL preferEmpty, NSString **error) {
     KPDatabase *db = openDatabase(in->fds[0], in->key, preferEmpty, error);
-    if (!db && in->stale) removeFile(in, in->slot, "index", &in->index);
+    if (!db && in->stale) removeIndex(in);
     return db;
 }
 
@@ -510,7 +440,7 @@ NSArray<NSDictionary *> *loadIndex(NSString **error) {
             entries = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:b.p + 53 length:b.n - indexOverhead freeWhenDone:NO]
                                                       options:0
                                                         error:nil];
-            if (!validEntries(entries, NO)) entries = nil;
+            if (!validEntries(entries)) entries = nil;
         }
         bufferFree(&b);
         if (!entries) {

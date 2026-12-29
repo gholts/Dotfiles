@@ -11,6 +11,31 @@ NSString *const msgCorrupt = @"The database file is damaged or not a KeePass dat
 NSString *const msgWrongKey = @"Wrong key file.";
 NSString *const msgTooLarge = @"The database exceeds this workflow's size limits.";
 
+@implementation KPStrictDelegate
+- (void)abort:(NSXMLParser *)parser {
+    self.failed = YES;
+    [parser abortParsing];
+}
+
+- (void)parser:(NSXMLParser *)parser
+    foundInternalEntityDeclarationWithName:(NSString *)name
+                                     value:(NSString *)value {
+    [self abort:parser];
+}
+
+- (void)parser:(NSXMLParser *)parser
+    foundExternalEntityDeclarationWithName:(NSString *)name
+                                  publicID:(NSString *)publicID
+                                  systemID:(NSString *)systemID {
+    [self abort:parser];
+}
+
+- (NSData *)parser:(NSXMLParser *)parser resolveExternalEntityName:(NSString *)name systemID:(NSString *)systemID {
+    [self abort:parser];
+    return nil;
+}
+@end
+
 void bufferFree(Buffer *b) {
     if (b->p) {
         wipe(b->p, MIN(b->cap, b->n + 64));
@@ -154,6 +179,15 @@ BOOL gunzip(const uint8_t *p, size_t n, Buffer *out, BOOL *tooLarge) {
     return status == Z_STREAM_END;
 }
 
+static int base64Digit(uint8_t c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
 BOOL base64Feed(Base64 *b, NSString *text, NSMutableData *out, NSUInteger limit) {
     unichar chars[1024];
     uint8_t bytes[768];
@@ -163,18 +197,12 @@ BOOL base64Feed(Base64 *b, NSString *text, NSMutableData *out, NSUInteger limit)
         [text getCharacters:chars range:NSMakeRange(at, len)];
         for (NSUInteger i = 0; i < len; i++) {
             unichar c = chars[i];
-            int v;
             if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
             if (c == '=') {
                 b->padding++;
                 continue;
             }
-            if (c >= 'A' && c <= 'Z') v = c - 'A';
-            else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
-            else if (c >= '0' && c <= '9') v = c - '0' + 52;
-            else if (c == '+') v = 62;
-            else if (c == '/') v = 63;
-            else v = -1;
+            int v = c < 128 ? base64Digit((uint8_t)c) : -1;
             if (v < 0 || b->padding) {
                 b->bad = YES;
                 break;
@@ -211,24 +239,6 @@ NSData *fromBase64(NSString *text) {
 BOOL fail(NSString **error, NSString *message) {
     if (error) *error = message;
     return NO;
-}
-
-static BOOL isHexString(NSString *s) {
-    return s.length % 2 == 0 &&
-           [s rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet]
-                   .location == NSNotFound;
-}
-
-NSMutableData *fromHex(NSString *s) {
-    if (!isHexString(s)) return nil;
-    NSMutableData *data = [NSMutableData dataWithLength:s.length / 2];
-    uint8_t *p = data.mutableBytes;
-    for (NSUInteger i = 0; i < s.length / 2; i++) {
-        unichar a = [s characterAtIndex:2 * i], b = [s characterAtIndex:2 * i + 1];
-        int hi = a <= '9' ? a - '0' : (a | 0x20) - 'a' + 10, lo = b <= '9' ? b - '0' : (b | 0x20) - 'a' + 10;
-        p[i] = (uint8_t)(hi << 4 | lo);
-    }
-    return data;
 }
 
 static BOOL tagsWithinLimits(const uint8_t *p, size_t n) {
@@ -279,10 +289,7 @@ BOOL plainXML(const uint8_t *p, size_t n) {
         n -= 3;
     }
     if (!n || memchr(p, 0, n)) return NO;
-    while (n && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) {
-        p++;
-        n--;
-    }
+    for (; n && isSpace(*p); n--) p++;
     if (!n || *p != '<') return NO;
     if (n < 5 || memcmp(p, "<?xml", 5)) return tagsWithinLimits(p, n);
     const uint8_t *end = memmem(p, MIN(n, (size_t)512), "?>", 2);
@@ -293,15 +300,6 @@ BOOL plainXML(const uint8_t *p, size_t n) {
     NSRange r = [decl rangeOfString:@"encoding="];
     NSString *rest = r.location == NSNotFound ? @"\"utf-8\"" : [decl substringFromIndex:NSMaxRange(r)].lowercaseString;
     return ([rest hasPrefix:@"\"utf-8\""] || [rest hasPrefix:@"'utf-8'"]) && tagsWithinLimits(p, n);
-}
-
-static int base64Digit(uint8_t c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
 }
 
 int hexDigit(uint8_t c) {
@@ -390,4 +388,24 @@ BOOL readAt(int fd, uint8_t *p, size_t n, uint64_t offset) {
         done += (size_t)got;
     }
     return YES;
+}
+
+BOOL writeAll(int fd, const uint8_t *p, size_t n) {
+    while (n) {
+        ssize_t wrote = write(fd, p, n);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) return NO;
+        p += wrote;
+        n -= (size_t)wrote;
+    }
+    return YES;
+}
+
+void blockSignals(sigset_t *saved) {
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGHUP);
+    sigprocmask(SIG_BLOCK, &block, saved);
 }

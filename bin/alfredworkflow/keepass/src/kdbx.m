@@ -152,14 +152,8 @@ static BOOL readHeader(Cursor *c, BOOL kdbx4, Header *h, NSString **error) {
     for (;;) {
         if (!take(c, 1, &p)) return fail(error, msgCorrupt);
         uint8_t field = p[0];
-        size_t size;
-        if (kdbx4) {
-            if (!take(c, 4, &p)) return fail(error, msgCorrupt);
-            size = le32(p);
-        } else {
-            if (!take(c, 2, &p)) return fail(error, msgCorrupt);
-            size = le16(p);
-        }
+        if (!take(c, kdbx4 ? 4 : 2, &p)) return fail(error, msgCorrupt);
+        size_t size = kdbx4 ? le32(p) : le16(p);
         if (!take(c, size, &p)) return fail(error, msgCorrupt);
         if (field <= 11) {
             if (seen & (1u << field)) return fail(error, msgCorrupt);
@@ -213,7 +207,6 @@ static BOOL readHeader(Cursor *c, BOOL kdbx4, Header *h, NSString **error) {
     }
 }
 
-
 static BOOL knownCipher(const uint8_t cipher[16], NSString **error) {
     if (!memcmp(cipher, cipherAES, 16) || !memcmp(cipher, cipherChaCha, 16)) return YES;
     if (!memcmp(cipher, cipherTwofish, 16)) return fail(error, @"Twofish-encrypted databases are not supported.");
@@ -222,7 +215,6 @@ static BOOL knownCipher(const uint8_t cipher[16], NSString **error) {
 
 static BOOL decrypt(const uint8_t cipher[16], const uint8_t key[32], NSData *iv, const uint8_t *in, size_t n,
                     Buffer *out, NSString **error) {
-    if (!knownCipher(cipher, error)) return NO;
     if (!in || !n) return fail(error, msgCorrupt);
     if (!memcmp(cipher, cipherAES, 16)) {
         if (iv.length != 16 || n % 16) return fail(error, msgCorrupt);
@@ -248,7 +240,6 @@ static BOOL decrypt(const uint8_t cipher[16], const uint8_t key[32], NSData *iv,
 
 static BOOL startBytesMatch(const uint8_t cipher[16], const uint8_t key[32], NSData *iv, const uint8_t *in, size_t n,
                             NSData *expected, NSString **error) {
-    if (!knownCipher(cipher, error)) return NO;
     if (!in || n < 32 || expected.length != 32) return fail(error, msgCorrupt);
     uint8_t head[32];
     BOOL ok = NO;
@@ -339,259 +330,184 @@ BOOL databaseHeader(int fd, uint8_t digest[32]) {
     }
 }
 
-static KPDatabase *openWithKey(int fd, const uint8_t composite[32], NSString **error) {
-    Buffer file = {0}, payload = {0}, plain = {0}, xml = {0};
-    Header h = {0};
-    uint8_t key[32] = {0}, encKey[32] = {0}, hmacBase[64] = {0}, blockKey[64] = {0}, headerDigest[32] = {0};
-    Stream stream = {0};
+static void blockKeyFor(uint64_t index, const uint8_t hmacBase[64], uint8_t blockKey[64]) {
+    uint8_t bytes[8];
+    CC_SHA512_CTX sha;
+    put64(bytes, index);
+    CC_SHA512_Init(&sha);
+    CC_SHA512_Update(&sha, bytes, 8);
+    CC_SHA512_Update(&sha, hmacBase, 64);
+    CC_SHA512_Final(blockKey, &sha);
+    wipe(&sha, sizeof sha);
+}
+
+static BOOL hmacBlocks(Cursor *c, const uint8_t hmacBase[64], uint8_t blockKey[64], Buffer *out, NSString **error) {
+    if (!bufferReserve(out, MIN(c->n - c->at, maxPayloadSize), maxPayloadSize)) return fail(error, msgCorrupt);
+    for (uint64_t block = 0;; block++) {
+        const uint8_t *blockMac, *sizeBytes, *data;
+        uint8_t index[8], mac[32];
+        if (!take(c, 32, &blockMac) || !take(c, 4, &sizeBytes) || !take(c, le32(sizeBytes), &data)) return fail(error, msgCorrupt);
+        uint32_t size = le32(sizeBytes);
+        put64(index, block);
+        blockKeyFor(block, hmacBase, blockKey);
+        CCHmacContext hmac;
+        CCHmacInit(&hmac, kCCHmacAlgSHA256, blockKey, 64);
+        CCHmacUpdate(&hmac, index, 8);
+        CCHmacUpdate(&hmac, sizeBytes, 4);
+        CCHmacUpdate(&hmac, data, size);
+        CCHmacFinal(&hmac, mac);
+        wipe(&hmac, sizeof hmac);
+        if (!macEqual(mac, blockMac, 32)) return fail(error, msgCorrupt);
+        if (size == 0) return YES;
+        if (!bufferAppend(out, data, size, maxPayloadSize)) return fail(error, msgTooLarge);
+    }
+}
+
+static BOOL hashedBlocks(Cursor *c, Buffer *out) {
+    if (!bufferReserve(out, c->n, maxPayloadSize)) return NO;
+    for (uint32_t expected = 0;; expected++) {
+        const uint8_t *q, *hash, *data;
+        uint8_t digest[32] = {0};
+        if (!take(c, 4, &q) || le32(q) != expected || !take(c, 32, &hash) || !take(c, 4, &q)) return NO;
+        uint32_t size = le32(q);
+        if (size > INT32_MAX || !take(c, size, &data)) return NO;
+        if (size == 0) return macEqual(hash, digest, 32);
+        sha256(data, size, digest);
+        if (!macEqual(digest, hash, 32) || !bufferAppend(out, data, size, maxPayloadSize)) return NO;
+    }
+}
+
+static BOOL innerHeader(Cursor *c, uint32_t *streamID, const uint8_t **streamKey, size_t *streamKeyLength,
+                        NSMutableArray<NSData *> *binaries, size_t *binaryBytes) {
+    BOOL haveID = NO;
+    for (;;) {
+        const uint8_t *q, *data;
+        if (!take(c, 5, &q)) return NO;
+        uint8_t field = q[0];
+        uint32_t size = le32(q + 1);
+        if (!take(c, size, &data)) return NO;
+        if (field == 0) return YES;
+        if (field == 1) {
+            if (size != 4 || haveID) return NO;
+            haveID = YES;
+            *streamID = le32(data);
+        } else if (field == 2) {
+            if (*streamKey) return NO;
+            *streamKey = data;
+            *streamKeyLength = size;
+        } else if (field == 3) {
+            NSData *binary = size < 1 || binaries.count >= maxBinaries ? nil : wipingData(data + 1, size - 1);
+            if (!binary) return NO;
+            *binaryBytes += size;
+            [binaries addObject:binary];
+        }
+    }
+}
+
+typedef struct {
+    uint8_t key[32], encKey[32], hmacBase[64], blockKey[64];
+    Stream stream;
+} Secrets;
+
+typedef struct {
+    Buffer file, payload, plain, xml;
+    Header h;
+    Secrets s;
+} Work;
+
+static BOOL unlock(int fd, const uint8_t composite[32], Work *w, KPDatabase **db, NSString **error) {
+    Header *h = &w->h;
+    Secrets *s = &w->s;
+    if (!readFile(fd, &w->file, error)) return NO;
+    Cursor c = {w->file.p, w->file.n, 0, NO};
+    BOOL kdbx4 = NO;
+    if (!readVersion(&c, &kdbx4, error) || !readHeader(&c, kdbx4, h, error)) return NO;
+    size_t headerLength = c.at;
+    if (h->hasCompression && h->compression > 1) return fail(error, @"The database uses an unsupported compression.");
+    if (!h->hasCipher || h->masterSeed.length != 32 || !h->iv.length || (kdbx4 && !h->kdf)) return fail(error, msgCorrupt);
+    if (!knownCipher(h->cipher, error)) return NO;
+    uint8_t headerDigest[32];
+    sha256(w->file.p, headerLength, headerDigest);
+    const uint8_t *headerHash = NULL, *headerMac = NULL;
+    if (kdbx4 && (!take(&c, 32, &headerHash) || !take(&c, 32, &headerMac) || !macEqual(headerDigest, headerHash, 32)))
+        return fail(error, msgCorrupt);
+    memcpy(s->key, composite, 32);
+    if (!deriveKey(h, kdbx4, s->key, error)) return NO;
     CC_SHA256_CTX sha;
-    CC_SHA512_CTX sha512;
-    memset(&sha, 0, sizeof sha);
-    memset(&sha512, 0, sizeof sha512);
+    CC_SHA256_Init(&sha);
+    CC_SHA256_Update(&sha, h->masterSeed.bytes, 32);
+    CC_SHA256_Update(&sha, s->key, 32);
+    CC_SHA256_Final(s->encKey, &sha);
+    wipe(&sha, sizeof sha);
+
+    if (kdbx4) {
+        uint8_t mac[32];
+        CC_SHA512_CTX sha512;
+        CC_SHA512_Init(&sha512);
+        CC_SHA512_Update(&sha512, h->masterSeed.bytes, 32);
+        CC_SHA512_Update(&sha512, s->key, 32);
+        CC_SHA512_Update(&sha512, "\x01", 1);
+        CC_SHA512_Final(s->hmacBase, &sha512);
+        wipe(&sha512, sizeof sha512);
+        blockKeyFor(UINT64_MAX, s->hmacBase, s->blockKey);
+        CCHmac(kCCHmacAlgSHA256, s->blockKey, 64, w->file.p, headerLength, mac);
+        if (!macEqual(mac, headerMac, 32)) return fail(error, msgWrongKey);
+        if (!hmacBlocks(&c, s->hmacBase, s->blockKey, &w->payload, error)) return NO;
+        bufferFree(&w->file);
+        if (!decrypt(h->cipher, s->encKey, h->iv, w->payload.p, w->payload.n, &w->plain, error)) return NO;
+        bufferFree(&w->payload);
+    } else {
+        if (h->startBytes.length != 32 || !h->hasStreamID) return fail(error, msgCorrupt);
+        if (!startBytesMatch(h->cipher, s->encKey, h->iv, c.p + c.at, c.n - c.at, h->startBytes, error) ||
+            !decrypt(h->cipher, s->encKey, h->iv, c.p + c.at, c.n - c.at, &w->plain, error))
+            return NO;
+        bufferFree(&w->file);
+        if (w->plain.n < 32 || !macEqual(w->plain.p, h->startBytes.bytes, 32)) return fail(error, msgCorrupt);
+        Cursor blocks = {w->plain.p, w->plain.n, 32, NO};
+        if (!hashedBlocks(&blocks, &w->payload)) return fail(error, msgCorrupt);
+        bufferFree(&w->plain);
+        w->plain = w->payload;
+        w->payload = (Buffer){0};
+    }
+
+    if (!w->plain.n) return fail(error, msgCorrupt);
+    if (h->compression == 1) {
+        BOOL tooLarge = NO;
+        bufferReserve(&w->xml, MIN(w->plain.n + (w->plain.n >> 2), maxPayloadSize), maxPayloadSize);
+        if (!gunzip(w->plain.p, w->plain.n, &w->xml, &tooLarge)) return fail(error, tooLarge ? msgTooLarge : msgCorrupt);
+        bufferFree(&w->plain);
+    } else {
+        w->xml = w->plain;
+        w->plain = (Buffer){0};
+    }
+    if (!w->xml.n) return fail(error, msgCorrupt);
+
+    NSMutableArray<NSData *> *binaries = [NSMutableArray array];
+    size_t binaryBytes = 0, streamKeyLength = kdbx4 ? 0 : h->streamKey.n;
+    uint32_t streamID = kdbx4 ? 0 : h->streamID;
+    const uint8_t *streamKey = kdbx4 ? NULL : h->streamKey.p;
+    Cursor x = {w->xml.p, w->xml.n, 0, NO};
+    if (kdbx4 && !innerHeader(&x, &streamID, &streamKey, &streamKeyLength, binaries, &binaryBytes)) return fail(error, msgCorrupt);
+    if (!innerStream(streamID, streamKey, streamKeyLength, &s->stream, error)) return NO;
+    bufferFree(&h->streamKey);
+    if (x.at >= x.n || !plainXML(x.p + x.at, x.n - x.at)) return fail(error, msgCorrupt);
+    *db = parseDatabase(x.p + x.at, x.n - x.at, &s->stream, binaries, binaryBytes, kdbx4, headerDigest, error);
+    return *db != nil;
+}
+
+static KPDatabase *openWithKey(int fd, const uint8_t composite[32], NSString **error) {
+    Work w = {0};
     KPDatabase *db = nil;
     NSString *failure = nil;
     @autoreleasepool {
-        do {
-            if (!readFile(fd, &file, &failure)) break;
-            Cursor c = {file.p, file.n, 0, NO};
-            BOOL kdbx4 = NO;
-            if (!readVersion(&c, &kdbx4, &failure) || !readHeader(&c, kdbx4, &h, &failure)) break;
-            size_t headerLength = c.at;
-            if (!h.hasCipher || h.masterSeed.length != 32 || !h.iv.length || (kdbx4 && !h.kdf) ||
-                (h.hasCompression && h.compression > 1)) {
-                failure = h.hasCompression && h.compression > 1 ? @"The database uses an unsupported compression." : msgCorrupt;
-                break;
-            }
-            if (!knownCipher(h.cipher, &failure)) break;
-            sha256(file.p, headerLength, headerDigest);
-            const uint8_t *headerHash = NULL, *headerMac = NULL;
-            if (kdbx4) {
-                if (!take(&c, 32, &headerHash) || !take(&c, 32, &headerMac) || !macEqual(headerDigest, headerHash, 32)) {
-                    failure = msgCorrupt;
-                    break;
-                }
-            }
-            memcpy(key, composite, 32);
-            if (!deriveKey(&h, kdbx4, key, &failure)) break;
-            CC_SHA256_Init(&sha);
-            CC_SHA256_Update(&sha, h.masterSeed.bytes, 32);
-            CC_SHA256_Update(&sha, key, 32);
-            CC_SHA256_Final(encKey, &sha);
-            wipe(&sha, sizeof sha);
-
-            if (kdbx4) {
-                CC_SHA512_Init(&sha512);
-                CC_SHA512_Update(&sha512, h.masterSeed.bytes, 32);
-                CC_SHA512_Update(&sha512, key, 32);
-                CC_SHA512_Update(&sha512, "\x01", 1);
-                CC_SHA512_Final(hmacBase, &sha512);
-                uint8_t index[8], mac[32];
-                put64(index, UINT64_MAX);
-                CC_SHA512_Init(&sha512);
-                CC_SHA512_Update(&sha512, index, 8);
-                CC_SHA512_Update(&sha512, hmacBase, 64);
-                CC_SHA512_Final(blockKey, &sha512);
-                CCHmac(kCCHmacAlgSHA256, blockKey, 64, file.p, headerLength, mac);
-                if (!macEqual(mac, headerMac, 32)) {
-                    failure = msgWrongKey;
-                    break;
-                }
-                BOOL ok = bufferReserve(&payload, MIN(c.n - c.at, maxPayloadSize), maxPayloadSize);
-                for (uint64_t block = 0; ok; block++) {
-                    const uint8_t *blockMac, *sizeBytes, *data;
-                    if (!take(&c, 32, &blockMac) || !take(&c, 4, &sizeBytes)) {
-                        ok = NO;
-                        break;
-                    }
-                    uint32_t size = le32(sizeBytes);
-                    if (!take(&c, size, &data)) {
-                        ok = NO;
-                        break;
-                    }
-                    put64(index, block);
-                    CC_SHA512_Init(&sha512);
-                    CC_SHA512_Update(&sha512, index, 8);
-                    CC_SHA512_Update(&sha512, hmacBase, 64);
-                    CC_SHA512_Final(blockKey, &sha512);
-                    CCHmacContext hmac;
-                    CCHmacInit(&hmac, kCCHmacAlgSHA256, blockKey, 64);
-                    CCHmacUpdate(&hmac, index, 8);
-                    CCHmacUpdate(&hmac, sizeBytes, 4);
-                    CCHmacUpdate(&hmac, data, size);
-                    CCHmacFinal(&hmac, mac);
-                    wipe(&hmac, sizeof hmac);
-                    if (!macEqual(mac, blockMac, 32)) {
-                        ok = NO;
-                        break;
-                    }
-                    if (size == 0) break;
-                    if (!bufferAppend(&payload, data, size, maxPayloadSize)) {
-                        ok = NO;
-                        failure = msgTooLarge;
-                        break;
-                    }
-                }
-                wipe(&sha512, sizeof sha512);
-                if (!ok) {
-                    failure = failure ?: msgCorrupt;
-                    break;
-                }
-                bufferFree(&file);
-                if (!decrypt(h.cipher, encKey, h.iv, payload.p, payload.n, &plain, &failure)) break;
-                bufferFree(&payload);
-            } else {
-                if (h.startBytes.length != 32 || !h.hasStreamID) {
-                    failure = msgCorrupt;
-                    break;
-                }
-                if (!startBytesMatch(h.cipher, encKey, h.iv, c.p + c.at, c.n - c.at, h.startBytes, &failure)) break;
-                if (!decrypt(h.cipher, encKey, h.iv, c.p + c.at, c.n - c.at, &plain, &failure)) break;
-                bufferFree(&file);
-                if (plain.n < 32 || !macEqual(plain.p, h.startBytes.bytes, 32)) {
-                    failure = msgCorrupt;
-                    break;
-                }
-                Cursor b = {plain.p, plain.n, 32, NO};
-                BOOL ok = bufferReserve(&payload, plain.n, maxPayloadSize);
-                for (uint32_t expected = 0;; expected++) {
-                    const uint8_t *q, *hash, *data;
-                    if (!take(&b, 4, &q) || le32(q) != expected || !take(&b, 32, &hash) || !take(&b, 4, &q)) {
-                        ok = NO;
-                        break;
-                    }
-                    uint32_t size = le32(q);
-                    if (size > INT32_MAX || !take(&b, size, &data)) {
-                        ok = NO;
-                        break;
-                    }
-                    if (size == 0) {
-                        static const uint8_t zeros[32] = {0};
-                        ok = macEqual(hash, zeros, 32);
-                        break;
-                    }
-                    uint8_t digest[32];
-                    sha256(data, size, digest);
-                    if (!macEqual(digest, hash, 32) || !bufferAppend(&payload, data, size, maxPayloadSize)) {
-                        ok = NO;
-                        break;
-                    }
-                }
-                if (!ok) {
-                    failure = msgCorrupt;
-                    break;
-                }
-                bufferFree(&plain);
-                plain = payload;
-                payload = (Buffer){0};
-            }
-
-            if (!plain.n) {
-                failure = msgCorrupt;
-                break;
-            }
-            if (h.compression == 1) {
-                BOOL tooLarge = NO;
-                bufferReserve(&xml, MIN(plain.n + (plain.n >> 2), maxPayloadSize), maxPayloadSize);
-                if (!gunzip(plain.p, plain.n, &xml, &tooLarge)) {
-                    failure = tooLarge ? msgTooLarge : msgCorrupt;
-                    break;
-                }
-                bufferFree(&plain);
-            } else {
-                xml = plain;
-                plain = (Buffer){0};
-            }
-            const uint8_t *content = xml.p;
-            size_t contentLength = xml.n;
-            if (!content || !contentLength) {
-                failure = msgCorrupt;
-                break;
-            }
-
-            NSMutableArray<NSData *> *binaries = [NSMutableArray array];
-            size_t binaryBytes = 0;
-            uint32_t streamID = h.streamID;
-            const uint8_t *streamKey = h.streamKey.p;
-            size_t streamKeyLength = h.streamKey.n;
-            Cursor x = {content, contentLength, 0, NO};
-            if (kdbx4) {
-                BOOL ok = YES, haveID = NO;
-                streamKey = NULL;
-                streamKeyLength = 0;
-                streamID = 0;
-                for (;;) {
-                    const uint8_t *q, *data;
-                    if (!take(&x, 1, &q)) {
-                        ok = NO;
-                        break;
-                    }
-                    uint8_t field = q[0];
-                    if (!take(&x, 4, &q)) {
-                        ok = NO;
-                        break;
-                    }
-                    uint32_t size = le32(q);
-                    if (!take(&x, size, &data)) {
-                        ok = NO;
-                        break;
-                    }
-                    if (field == 0) break;
-                    if (field == 1) {
-                        if (size != 4 || haveID) {
-                            ok = NO;
-                            break;
-                        }
-                        haveID = YES;
-                        streamID = le32(data);
-                    } else if (field == 2) {
-                        if (streamKey) {
-                            ok = NO;
-                            break;
-                        }
-                        streamKey = data;
-                        streamKeyLength = size;
-                    } else if (field == 3) {
-                        if (size < 1 || binaries.count >= maxBinaries) {
-                            ok = NO;
-                            break;
-                        }
-                        NSData *binary = wipingData(data + 1, size - 1);
-                        if (!binary) {
-                            ok = NO;
-                            break;
-                        }
-                        binaryBytes += size;
-                        [binaries addObject:binary];
-                    }
-                }
-                if (!ok) {
-                    failure = msgCorrupt;
-                    break;
-                }
-            }
-            if (!innerStream(streamID, streamKey, streamKeyLength, &stream, &failure)) break;
-            bufferFree(&h.streamKey);
-
-            if (x.at >= contentLength || !plainXML(content + x.at, contentLength - x.at)) {
-                failure = msgCorrupt;
-                break;
-            }
-            db = parseDatabase(content + x.at, contentLength - x.at, &stream, binaries, binaryBytes, kdbx4, headerDigest,
-                               &failure);
-        } while (0);
+        unlock(fd, composite, &w, &db, &failure);
     }
-    wipe(key, sizeof key);
-    wipe(encKey, sizeof encKey);
-    wipe(hmacBase, sizeof hmacBase);
-    wipe(blockKey, sizeof blockKey);
-    wipe(&stream, sizeof stream);
-    wipe(&sha, sizeof sha);
-    wipe(&sha512, sizeof sha512);
-    bufferFree(&h.streamKey);
-    bufferFree(&file);
-    bufferFree(&payload);
-    bufferFree(&plain);
-    bufferFree(&xml);
+    wipe(&w.s, sizeof w.s);
+    bufferFree(&w.h.streamKey);
+    bufferFree(&w.file);
+    bufferFree(&w.payload);
+    bufferFree(&w.plain);
+    bufferFree(&w.xml);
     if (!db) fail(error, failure ?: msgCorrupt);
     return db;
 }

@@ -230,7 +230,7 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
 @implementation KPEntry
 @end
 
-@interface KPParser : NSObject <NSXMLParserDelegate>
+@interface KPParser : KPStrictDelegate
 @property(strong) NSMutableArray<NSString *> *stack;
 @property(strong) NSMutableArray<KPGroup *> *groupStack;
 @property(strong) NSMutableArray<KPEntry *> *entries;
@@ -250,7 +250,7 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
 @property(strong) NSMutableDictionary<NSString *, NSData *> *pool;
 @property size_t poolBytes;
 @property NSUInteger retained, elements, groups, strings;
-@property BOOL failed, overLimit;
+@property BOOL overLimit;
 @end
 
 @implementation KPParser {
@@ -286,11 +286,6 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
 
 - (BOOL)inEntry {
     return self.entry && self.historyDepth == 0;
-}
-
-- (void)abort:(NSXMLParser *)parser {
-    self.failed = YES;
-    [parser abortParsing];
 }
 
 - (void)overflow:(NSXMLParser *)parser {
@@ -563,24 +558,6 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
     NSString *string = [[NSString alloc] initWithData:block encoding:NSUTF8StringEncoding];
     if (!string) [self abort:parser];
     else [self parser:parser foundCharacters:string];
-}
-
-- (void)parser:(NSXMLParser *)parser
-    foundInternalEntityDeclarationWithName:(NSString *)name
-                                     value:(NSString *)value {
-    [self abort:parser];
-}
-
-- (void)parser:(NSXMLParser *)parser
-    foundExternalEntityDeclarationWithName:(NSString *)name
-                                  publicID:(NSString *)publicID
-                                  systemID:(NSString *)systemID {
-    [self abort:parser];
-}
-
-- (NSData *)parser:(NSXMLParser *)parser resolveExternalEntityName:(NSString *)name systemID:(NSString *)systemID {
-    [self abort:parser];
-    return nil;
 }
 
 @end

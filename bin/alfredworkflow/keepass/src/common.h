@@ -1,6 +1,7 @@
 #pragma once
 
 @import Foundation;
+#include <signal.h>
 #include <string.h>
 #include <sys/stat.h>
 
@@ -60,13 +61,18 @@ static inline void put64(uint8_t *p, uint64_t v) {
 }
 
 static inline BOOL macEqual(const void *a, const void *b, size_t n) { return timingsafe_bcmp(a, b, n) == 0; }
+static inline BOOL sameFile(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
+
+@interface KPStrictDelegate : NSObject <NSXMLParserDelegate>
+@property BOOL failed;
+- (void)abort:(NSXMLParser *)parser;
+@end
 
 void bufferFree(Buffer *b);
 BOOL bufferReserve(Buffer *b, size_t extra, size_t limit);
 BOOL bufferAppend(Buffer *b, const void *p, size_t n, size_t limit);
 
 NSString *hex(const uint8_t *p, size_t n);
-NSMutableData *fromHex(NSString *s);
 int hexDigit(uint8_t c);
 BOOL decodeBase64Bytes(const uint8_t *p, size_t n, uint8_t *out, size_t *used);
 BOOL decodeHexBytes(const uint8_t *p, size_t n, uint8_t *out, size_t *used);
@@ -86,3 +92,5 @@ BOOL plainXML(const uint8_t *p, size_t n);
 int openRegular(NSString *path, struct stat *st);
 BOOL readAll(int fd, Buffer *b, size_t limit);
 BOOL readAt(int fd, uint8_t *p, size_t n, uint64_t offset);
+BOOL writeAll(int fd, const uint8_t *p, size_t n);
+void blockSignals(sigset_t *saved);

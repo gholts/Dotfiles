@@ -6,20 +6,14 @@
 
 #include "keyfile.h"
 
-@interface KPKeyFileParser : NSObject <NSXMLParserDelegate>
+@interface KPKeyFileParser : KPStrictDelegate
 @property(strong) NSMutableArray<NSString *> *stack;
 @property(strong) NSMutableString *text;
 @property(copy) NSString *root, *version, *hashText;
 @property NSUInteger elements, dataCount;
-@property BOOL failed;
 @end
 
 @implementation KPKeyFileParser
-
-- (void)abort:(NSXMLParser *)parser {
-    self.failed = YES;
-    [parser abortParsing];
-}
 
 - (void)parser:(NSXMLParser *)parser
     didStartElement:(NSString *)name
@@ -62,24 +56,6 @@
     if ([[self.stack componentsJoinedByString:@"/"] isEqualToString:@"KeyFile/Meta/Version"]) self.version = self.text ?: @"";
     self.text = nil;
     [self.stack removeLastObject];
-}
-
-- (void)parser:(NSXMLParser *)parser
-    foundInternalEntityDeclarationWithName:(NSString *)name
-                                     value:(NSString *)value {
-    [self abort:parser];
-}
-
-- (void)parser:(NSXMLParser *)parser
-    foundExternalEntityDeclarationWithName:(NSString *)name
-                                  publicID:(NSString *)publicID
-                                  systemID:(NSString *)systemID {
-    [self abort:parser];
-}
-
-- (NSData *)parser:(NSXMLParser *)parser resolveExternalEntityName:(NSString *)name systemID:(NSString *)systemID {
-    [self abort:parser];
-    return nil;
 }
 
 @end
@@ -273,8 +249,11 @@ static NSData *xmlKeyFile(const uint8_t *p, size_t n, NSString **error, BOOL *is
             if (decoded) {
                 uint8_t digest[32];
                 sha256(raw.p, raw.n, digest);
-                NSData *expected = fromHex([delegate.hashText ?: @"" stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]);
-                BOOL match = expected.length == 4 && macEqual(digest, expected.bytes, 4);
+                NSData *hash = [[delegate.hashText stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+                    dataUsingEncoding:NSASCIIStringEncoding];
+                uint8_t expected[4];
+                size_t used = 0;
+                BOOL match = hash.length == 8 && decodeHexBytes(hash.bytes, 8, expected, &used) && macEqual(digest, expected, 4);
                 wipe(digest, sizeof digest);
                 if (!match) {
                     fail(error, @"The key file's checksum doesn't match.");
