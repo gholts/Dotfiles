@@ -4,6 +4,7 @@
 #include "detail.h"
 #include "display.h"
 #include "fields.h"
+#include "totp.h"
 
 static NSDictionary *row(NSString *field, NSString *label, NSString *value, NSString *action, BOOL secret, BOOL shown) {
     return @{
@@ -28,27 +29,22 @@ static NSString *oneLine(NSString *text) {
     return [kept componentsJoinedByString:@"  "];
 }
 
-static NSArray *rows(NSDictionary *e, NSDictionary<NSString *, NSString *> *values) {
+static NSMutableArray *rows(NSDictionary *e, NSDictionary<NSString *, NSString *> *values) {
     NSMutableArray *rows = [NSMutableArray array];
-    for (NSArray *f in @[@[@"username", @"Username"], @[@"password", @"Password"], @[@"url", @"URL"]]) {
+    for (NSArray *f in @[@[@"username", @"Username"], @[@"password", @"Password"]]) {
         BOOL secret = [f[0] isEqualToString:@"password"] ? [e[@"password"] boolValue] : isHidden(e, f[0]);
         NSString *value = [f[0] isEqualToString:@"password"] ? @"" : e[f[0]];
         if (secret) [rows addObject:row(f[0], f[1], mask, @"copy", YES, NO)];
         else if (value.length) [rows addObject:row(f[0], f[1], value, @"copy", NO, NO)];
     }
-    if ([e[@"totp"] boolValue]) {
-        [rows addObject:row(@"totp", @"TOTP", mask, @"copy", YES, NO)];
-        if ([e[@"password"] boolValue])
-            [rows addObject:row(@"totp-password", @"TOTP + Password", mask, @"copy", YES, NO)];
+    if ([e[@"hasUrl"] boolValue]) {
+        NSString *value = values ? values[@"url"] : e[@"host"];
+        [rows addObject:row(@"url", @"URL", value.length ? value : mask, @"copy", values ? !value : isHidden(e, @"url"), NO)];
     }
-    if ([e[@"notes"] boolValue]) {
-        BOOL secret = [e[@"notesProtected"] boolValue] || (values && !values[@"notes"]);
-        [rows addObject:row(@"notes", @"Notes", secret ? mask : values[@"notes"] ?: @"", @"copy", secret, NO)];
-    }
+    if ([e[@"notes"] boolValue]) [rows addObject:row(@"notes", @"Notes", mask, @"copy", YES, NO)];
     for (NSDictionary *a in e[@"attributes"]) {
         NSString *field = [@"attribute:" stringByAppendingString:a[@"id"]];
-        BOOL secret = [a[@"protected"] boolValue] || (values && !values[field]);
-        [rows addObject:row(field, a[@"name"], secret ? mask : values[field] ?: @"", @"copy", secret, NO)];
+        [rows addObject:row(field, a[@"name"], values[field] ?: mask, @"copy", !values[field], NO)];
     }
     for (NSDictionary *a in e[@"attachments"])
         [rows addObject:row([@"attachment:" stringByAppendingString:a[@"id"]], @"Attachment", a[@"name"], @"save", NO, NO)];
@@ -93,13 +89,17 @@ int load(NSString *uuid) {
         return 0;
     }
     NSMutableDictionary *values = [NSMutableDictionary dictionary];
-    NSMutableDictionary *keys = [NSMutableDictionary dictionaryWithObject:@"Notes" forKey:@"notes"];
+    NSMutableDictionary *keys = [NSMutableDictionary dictionaryWithObject:@"URL" forKey:@"url"];
     for (NSString *name in customKeys(e)) keys[[@"attribute:" stringByAppendingString:fieldID(name)]] = name;
     for (NSString *field in keys) {
         NSString *key = keys[field];
         if (!isSecretKey(e, key)) values[field] = oneLine(clip(e.strings[key] ?: @"", 1u << 16));
     }
-    NSArray *data = rows(indexEntry(e), values);
+    NSMutableArray *data = rows(indexEntry(e), values);
+    if (hasTotp(e.strings)) {
+        [data addObject:row(@"totp", @"TOTP", mask, @"copy", YES, NO)];
+        if ([e.strings lengthOf:@"Password"]) [data addObject:row(@"totp-password", @"TOTP + Password", mask, @"copy", YES, NO)];
+    }
     if (db.failed) {
         print(uiError(msgCorrupt));
         return 0;

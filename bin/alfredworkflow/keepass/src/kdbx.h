@@ -3,4 +3,5 @@
 #include "common.h"
 #include "model.h"
 
-KPDatabase *openDatabase(NSString *path, NSString *password, NSString *keyFilePath, BOOL preferEmpty, NSString **error);
+BOOL databaseHeader(int fd, uint8_t digest[32]);
+KPDatabase *openDatabase(int fd, const uint8_t keyFile[32], BOOL preferEmpty, NSString **error);

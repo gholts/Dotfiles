@@ -304,7 +304,7 @@ static NSData *hashedKeyFile(int fd) {
         uint64_t total = 0;
         BOOL ok = YES;
         for (;;) {
-            ssize_t got = read(fd, chunk.p, chunk.cap);
+            ssize_t got = pread(fd, chunk.p, chunk.cap, (off_t)total);
             if (got < 0 && errno == EINTR) continue;
             if (got < 0 || (total += (uint64_t)got) > maxKeyFileSize) ok = NO;
             if (got <= 0 || !ok) break;
@@ -322,31 +322,22 @@ static NSData *hashedKeyFile(int fd) {
     return digest;
 }
 
-NSData *keyFileKey(NSString *path, NSString **error) {
-    struct stat st;
-    int fd = openRegular(path, &st);
-    if (fd < 0) {
-        fail(error, errno == EFTYPE ? @"The key file can't be used." : @"The key file can't be read.");
-        return nil;
-    }
-    if (st.st_size <= 0 || (uint64_t)st.st_size > maxKeyFileSize) {
-        close(fd);
+static NSData *normalizedKey(int fd, const struct stat *st, NSString **error) {
+    if (st->st_size <= 0 || (uint64_t)st->st_size > maxKeyFileSize) {
         fail(error, @"The key file can't be used.");
         return nil;
     }
-    if ((uint64_t)st.st_size > maxXMLKeyFileSize) {
+    if ((uint64_t)st->st_size > maxXMLKeyFileSize) {
         uint8_t head[4096];
         ssize_t got = pread(fd, head, sizeof head, 0);
         BOOL root = got > 0 && keyFileRoot(head, (size_t)got);
         wipe(head, sizeof head);
         NSData *key = got > 0 && !root ? hashedKeyFile(fd) : nil;
-        close(fd);
         if (!key) fail(error, root ? @"This key file's format isn't supported." : @"The key file can't be read.");
         return key;
     }
     Buffer b = {0};
-    BOOL ok = bufferReserve(&b, (size_t)st.st_size, maxXMLKeyFileSize) && readAll(fd, &b, maxXMLKeyFileSize);
-    close(fd);
+    BOOL ok = bufferReserve(&b, (size_t)st->st_size, maxXMLKeyFileSize) && readAll(fd, &b, maxXMLKeyFileSize);
     if (!ok || b.n == 0) {
         bufferFree(&b);
         fail(error, @"The key file can't be read.");
@@ -375,4 +366,12 @@ NSData *keyFileKey(NSString *path, NSString **error) {
     }
     bufferFree(&b);
     return key;
+}
+
+BOOL keyFileKey(int fd, const struct stat *st, uint8_t key[32], NSString **error) {
+    NSData *data = normalizedKey(fd, st, error);
+    if (data.length != 32) return NO;
+    memcpy(key, data.bytes, 32);
+    wipe((void *)data.bytes, 32);
+    return YES;
 }

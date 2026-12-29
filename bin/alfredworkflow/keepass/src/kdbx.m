@@ -4,16 +4,19 @@
 #include <unistd.h>
 
 #include "kdbx.h"
-#include "keyfile.h"
 #include "model.h"
 
 typedef struct {
     const uint8_t *p;
     size_t n, at;
+    BOOL over;
 } Cursor;
 
 static BOOL take(Cursor *c, size_t len, const uint8_t **out) {
-    if (len > c->n - c->at) return NO;
+    if (len > c->n - c->at) {
+        c->over = YES;
+        return NO;
+    }
     *out = c->p + c->at;
     c->at += len;
     return YES;
@@ -48,7 +51,7 @@ static const uint8_t kdfArgon2id[16] = {0x9e, 0x29, 0x8b, 0x19, 0x56, 0xdb, 0x47
                                         0xb2, 0x3d, 0xfc, 0x3e, 0xc6, 0xf0, 0xa1, 0xe6};
 
 static NSDictionary<NSString *, id> *variantDictionary(NSData *data) {
-    Cursor c = {data.bytes, data.length, 0};
+    Cursor c = {data.bytes, data.length, 0, NO};
     const uint8_t *p;
     if (!take(&c, 2, &p) || p[1] != 0x01) return nil;
     NSMutableDictionary *result = [NSMutableDictionary dictionary];
@@ -287,50 +290,55 @@ static BOOL innerStream(uint32_t streamID, const uint8_t *streamKey, size_t stre
     return fail(error, @"The database uses an unsupported protected-value stream.");
 }
 
-static BOOL compositeKey(NSString *password, BOOL emptyPassword, NSData *keyFile, uint8_t out[32]) {
+static void compositeKey(BOOL emptyPassword, const uint8_t keyFile[32], uint8_t out[32]) {
     uint8_t joined[64];
-    size_t n = 0;
-    if (password.length || emptyPassword) {
-        NSUInteger length = [password lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-        uint8_t *bytes = malloc(length + 1);
-        if (!bytes) return NO;
-        NSUInteger used = 0;
-        BOOL ok = !length || ([password getBytes:bytes maxLength:length usedLength:&used encoding:NSUTF8StringEncoding
-                                         options:0 range:NSMakeRange(0, password.length) remainingRange:NULL] &&
-                              used == length);
-        if (ok) sha256(bytes, used, joined);
-        wipe(bytes, length + 1);
-        free(bytes);
-        if (!ok) return NO;
-        n = 32;
-    }
-    if (keyFile.length == 32) {
-        memcpy(joined + n, keyFile.bytes, 32);
-        n += 32;
-    }
-    sha256(joined, n, out);
+    size_t n = emptyPassword ? 32 : 0;
+    if (emptyPassword) sha256("", 0, joined);
+    memcpy(joined + n, keyFile, 32);
+    sha256(joined, n + 32, out);
     wipe(joined, sizeof joined);
-    return YES;
 }
 
-static BOOL readFile(NSString *path, Buffer *out, NSString **error) {
+static BOOL readFile(int fd, Buffer *out, NSString **error) {
     struct stat st;
-    int fd = openRegular(path, &st);
-    if (fd < 0)
-        return fail(error, errno == ENOENT    ? @"The database file doesn't exist."
-                           : errno == EFTYPE ? @"The database path isn't a file."
-                                             : @"The database file can't be read.");
-    if ((uint64_t)st.st_size > maxFileSize) {
-        close(fd);
-        return fail(error, @"The database file is too large.");
-    }
-    BOOL ok = bufferReserve(out, (size_t)st.st_size + 1, maxFileSize + 1) && readAll(fd, out, maxFileSize + 1);
-    close(fd);
-    if (!ok) return fail(error, out->n > maxFileSize ? @"The database file is too large." : @"The database file can't be read.");
+    if (fstat(fd, &st)) return fail(error, @"The database file can't be read.");
+    if ((uint64_t)st.st_size > maxFileSize) return fail(error, @"The database file is too large.");
+    if (!bufferReserve(out, (size_t)st.st_size + 1, maxFileSize + 1) || !readAll(fd, out, maxFileSize + 1))
+        return fail(error, out->n > maxFileSize ? @"The database file is too large." : @"The database file can't be read.");
     return YES;
 }
 
-static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSString **error) {
+static BOOL readVersion(Cursor *c, BOOL *kdbx4, NSString **error) {
+    const uint8_t *p;
+    if (!take(c, 12, &p)) return fail(error, msgCorrupt);
+    uint32_t sig1 = le32(p), sig2 = le32(p + 4), version = le32(p + 8), major = version >> 16;
+    if (sig1 != 0x9AA2D903) return fail(error, @"This file isn't a KeePass database.");
+    if (sig2 == 0xB54BFB65) return fail(error, @"KeePass 1 databases (.kdb) are not supported.");
+    if (sig2 != 0xB54BFB67) return fail(error, @"This file isn't a KeePass database.");
+    if (major != 3 && major != 4)
+        return fail(error, [NSString stringWithFormat:@"KDBX %u.%u databases are not supported.", major, version & 0xFFFF]);
+    *kdbx4 = major == 4;
+    return YES;
+}
+
+BOOL databaseHeader(int fd, uint8_t digest[32]) {
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0 || (uint64_t)st.st_size > maxFileSize) return NO;
+    for (size_t want = 4096;; want *= 2) {
+        size_t n = MIN(want, (size_t)st.st_size);
+        uint8_t *p = malloc(n);
+        Header h = {0};
+        Cursor c = {p, n, 0, NO};
+        BOOL kdbx4 = NO;
+        BOOL ok = p && readAt(fd, p, n, 0) && readVersion(&c, &kdbx4, NULL) && readHeader(&c, kdbx4, &h, NULL);
+        if (ok) sha256(p, c.at, digest);
+        bufferFree(&h.streamKey);
+        free(p);
+        if (ok || !c.over || n == (size_t)st.st_size) return ok;
+    }
+}
+
+static KPDatabase *openWithKey(int fd, const uint8_t composite[32], NSString **error) {
     Buffer file = {0}, payload = {0}, plain = {0}, xml = {0};
     Header h = {0};
     uint8_t key[32] = {0}, encKey[32] = {0}, hmacBase[64] = {0}, blockKey[64] = {0}, headerDigest[32] = {0};
@@ -343,33 +351,10 @@ static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSSt
     NSString *failure = nil;
     @autoreleasepool {
         do {
-            if (!readFile(path, &file, &failure)) break;
-            Cursor c = {file.p, file.n, 0};
-            const uint8_t *p;
-            if (!take(&c, 12, &p)) {
-                failure = msgCorrupt;
-                break;
-            }
-            uint32_t sig1 = le32(p), sig2 = le32(p + 4), version = le32(p + 8);
-            if (sig1 != 0x9AA2D903) {
-                failure = @"This file isn't a KeePass database.";
-                break;
-            }
-            if (sig2 == 0xB54BFB65) {
-                failure = @"KeePass 1 databases (.kdb) are not supported.";
-                break;
-            }
-            if (sig2 != 0xB54BFB67) {
-                failure = @"This file isn't a KeePass database.";
-                break;
-            }
-            uint32_t major = version >> 16;
-            if (major != 3 && major != 4) {
-                failure = [NSString stringWithFormat:@"KDBX %u.%u databases are not supported.", major, version & 0xFFFF];
-                break;
-            }
-            BOOL kdbx4 = major == 4;
-            if (!readHeader(&c, kdbx4, &h, &failure)) break;
+            if (!readFile(fd, &file, &failure)) break;
+            Cursor c = {file.p, file.n, 0, NO};
+            BOOL kdbx4 = NO;
+            if (!readVersion(&c, &kdbx4, &failure) || !readHeader(&c, kdbx4, &h, &failure)) break;
             size_t headerLength = c.at;
             if (!h.hasCipher || h.masterSeed.length != 32 || !h.iv.length || (kdbx4 && !h.kdf) ||
                 (h.hasCompression && h.compression > 1)) {
@@ -465,7 +450,7 @@ static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSSt
                     failure = msgCorrupt;
                     break;
                 }
-                Cursor b = {plain.p, plain.n, 32};
+                Cursor b = {plain.p, plain.n, 32, NO};
                 BOOL ok = bufferReserve(&payload, plain.n, maxPayloadSize);
                 for (uint32_t expected = 0;; expected++) {
                     const uint8_t *q, *hash, *data;
@@ -527,7 +512,7 @@ static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSSt
             uint32_t streamID = h.streamID;
             const uint8_t *streamKey = h.streamKey.p;
             size_t streamKeyLength = h.streamKey.n;
-            Cursor x = {content, contentLength, 0};
+            Cursor x = {content, contentLength, 0, NO};
             if (kdbx4) {
                 BOOL ok = YES, haveID = NO;
                 streamKey = NULL;
@@ -570,7 +555,7 @@ static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSSt
                             break;
                         }
                         binaryBytes += size;
-                        [binaries addObject:[NSData dataWithBytes:data + 1 length:size - 1]];
+                        [binaries addObject:wipingData(data + 1, size - 1)];
                     }
                 }
                 if (!ok) {
@@ -605,30 +590,18 @@ static KPDatabase *openWithKey(NSString *path, const uint8_t composite[32], NSSt
     return db;
 }
 
-KPDatabase *openDatabase(NSString *path, NSString *password, NSString *keyFilePath, BOOL preferEmpty, NSString **error) {
-    NSData *keyFile = nil;
-    if (keyFilePath.length) {
-        keyFile = keyFileKey(keyFilePath, error);
-        if (!keyFile) return nil;
-    }
-    if (!password.length && !keyFile) {
-        fail(error, @"Choose a key file in Workflow Configuration.");
-        return nil;
-    }
+KPDatabase *openDatabase(int fd, const uint8_t keyFile[32], BOOL preferEmpty, NSString **error) {
     uint8_t composite[32];
-    KPDatabase *db = nil;
     NSString *failure = nil;
-    BOOL retry = keyFile && !password.length, empty = retry && preferEmpty;
-    if (compositeKey(password, empty, keyFile, composite)) {
-        db = openWithKey(path, composite, &failure);
-        if (!db && retry && [failure isEqualToString:msgWrongKey] && compositeKey(@"", !empty, keyFile, composite)) {
-            empty = !empty;
-            db = openWithKey(path, composite, &failure);
-        }
+    compositeKey(preferEmpty, keyFile, composite);
+    KPDatabase *db = openWithKey(fd, composite, &failure);
+    if (!db && [failure isEqualToString:msgWrongKey]) {
+        preferEmpty = !preferEmpty;
+        compositeKey(preferEmpty, keyFile, composite);
+        db = openWithKey(fd, composite, &failure);
     }
     wipe(composite, sizeof composite);
-    db.emptyPassword = empty;
-    if (keyFile) wipe((void *)keyFile.bytes, keyFile.length);
+    db.emptyPassword = preferEmpty;
     if (!db) fail(error, failure ?: msgCorrupt);
     return db;
 }

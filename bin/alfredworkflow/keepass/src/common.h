@@ -85,3 +85,4 @@ BOOL plainXML(const uint8_t *p, size_t n);
 
 int openRegular(NSString *path, struct stat *st);
 BOOL readAll(int fd, Buffer *b, size_t limit);
+BOOL readAt(int fd, uint8_t *p, size_t n, uint64_t offset);

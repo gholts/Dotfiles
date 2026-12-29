@@ -2,4 +2,4 @@
 
 #include "common.h"
 
-NSData *keyFileKey(NSString *path, NSString **error);
+BOOL keyFileKey(int fd, const struct stat *st, uint8_t key[32], NSString **error);

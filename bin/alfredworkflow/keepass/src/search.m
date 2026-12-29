@@ -44,14 +44,14 @@ int list(NSString *queryText) {
     NSMutableArray *items = [NSMutableArray arrayWithCapacity:entries.count];
     for (NSDictionary *e in entries) {
         NSString *group = [e[@"group"] componentsJoinedByString:@" / "];
-        NSString *username = visible(e, @"username"), *url = visible(e, @"url");
+        NSString *username = visible(e, @"username");
         NSMutableArray *subtitle = [NSMutableArray array];
         if (isHidden(e, @"username")) [subtitle addObject:mask];
         else if (username.length) [subtitle addObject:username];
         if (group.length) [subtitle addObject:group];
         NSString *tags = [[e[@"tags"] componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@";,"]]
             componentsJoinedByString:@" "];
-        NSString *text = [@[visible(e, @"title"), username, [e[@"group"] componentsJoinedByString:@" "], hostOf(url), tags]
+        NSString *text = [@[visible(e, @"title"), username, [e[@"group"] componentsJoinedByString:@" "], e[@"host"], tags]
             componentsJoinedByString:@" "];
         if ([e[@"title"] length] == 0 && !isHidden(e, @"title") && !username.length && !isHidden(e, @"username"))
             text = [text stringByAppendingString:@" Untitled"];
@@ -70,7 +70,7 @@ int list(NSString *queryText) {
             @"variables": @{@"action": @"copy", @"field": @"password"},
             @"mods": @{
                 @"cmd": mod(@"Copy Username", @"copy", @"username", username.length || isHidden(e, @"username")),
-                @"alt": mod(@"Copy URL", @"copy", @"url", url.length || isHidden(e, @"url")),
+                @"alt": mod(@"Copy URL", @"copy", @"url", [e[@"hasUrl"] boolValue]),
                 @"cmd+alt": mod(@"Copy Notes", @"copy", @"notes", [e[@"notes"] boolValue]),
                 @"ctrl": mod(@"Show Details", @"none", @"", YES),
             },

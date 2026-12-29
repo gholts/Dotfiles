@@ -1,66 +1,143 @@
+@import CommonCrypto;
 @import Foundation;
 #include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/acl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "cache.h"
 #include "config.h"
+#include "display.h"
 #include "fields.h"
 #include "kdbx.h"
-#include "totp.h"
+#include "keyfile.h"
 
-static NSString *cacheDirectory(void) {
-    NSString *dir = env(@"alfred_workflow_cache");
-    if (!dir.length)
-        dir = [@"~/Library/Caches/com.runningwithcrayons.Alfred/Workflow Data/com.gholts.keepass" stringByExpandingTildeInPath];
-    while (dir.length > 1 && ([dir hasSuffix:@"/"] || [dir hasSuffix:@"/."])) dir = [dir substringToIndex:dir.length - ([dir hasSuffix:@"/"] ? 1 : 2)];
-    return dir;
+static const uint8_t indexMagic[8] = {'K', 'P', 'I', 'X', 5, 0, 0, 0};
+static const size_t indexOverhead = 85;
+
+@interface KPInputs : NSObject {
+@public
+    int fds[2], root, slot;
+    struct stat stats[2], index;
+    NSString *paths[2];
+    uint8_t key[32], header[32];
+    BOOL hasHeader, stale;
+}
+@end
+
+@implementation KPInputs
+
+- (instancetype)init {
+    if ((self = [super init])) fds[0] = fds[1] = root = slot = -1;
+    return self;
 }
 
-static NSString *indexPath(void) { return [cacheDirectory() stringByAppendingPathComponent:@"index.json"]; }
+- (void)dealloc {
+    for (int i = 0; i < 2; i++)
+        if (fds[i] >= 0) close(fds[i]);
+    if (root >= 0) close(root);
+    if (slot >= 0) close(slot);
+    wipe(key, sizeof key);
+}
 
-static NSString *identity(NSString *path) {
+@end
+
+static BOOL sameFile(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
+
+static BOOL unchanged(const struct stat *a, const struct stat *b) {
+    return sameFile(a, b) && a->st_size == b->st_size && a->st_mtimespec.tv_sec == b->st_mtimespec.tv_sec &&
+           a->st_mtimespec.tv_nsec == b->st_mtimespec.tv_nsec && a->st_ctimespec.tv_sec == b->st_ctimespec.tv_sec &&
+           a->st_ctimespec.tv_nsec == b->st_ctimespec.tv_nsec;
+}
+
+static BOOL stable(KPInputs *in) {
+    for (int i = 0; i < 2; i++) {
+        struct stat open, named;
+        if (fstat(in->fds[i], &open) || stat(in->paths[i].fileSystemRepresentation, &named) || !unchanged(&open, &in->stats[i]) ||
+            !unchanged(&named, &in->stats[i]))
+            return NO;
+    }
+    return YES;
+}
+
+static BOOL withoutACL(int fd) {
+    errno = 0;
+    acl_t acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+    if (acl) acl_free(acl);
+    return !acl && errno == ENOENT;
+}
+
+static BOOL privateFile(int fd, struct stat *st, mode_t mode) {
+    return fd >= 0 && !fstat(fd, st) && S_ISREG(st->st_mode) && st->st_uid == getuid() && st->st_nlink == 1 &&
+           !(st->st_mode & 07777 & ~mode) && withoutACL(fd);
+}
+
+static BOOL ownedDirectory(int fd, struct stat *st, mode_t forbidden) {
+    return fd >= 0 && !fstat(fd, st) && S_ISDIR(st->st_mode) && st->st_uid == getuid() && !(st->st_mode & forbidden) && withoutACL(fd);
+}
+
+static int openDirectory(int parent, NSString *name, BOOL create) {
+    const char *part = name.fileSystemRepresentation;
+    int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+    int fd = openat(parent, part, flags);
+    if (fd < 0 && errno == ENOENT && create && (!mkdirat(parent, part, 0700) || errno == EEXIST)) fd = openat(parent, part, flags);
+    return fd;
+}
+
+static BOOL insideCache(KPInputs *in, const struct stat *root) {
+    for (int i = 0; i < 2; i++) {
+        char resolved[PATH_MAX];
+        NSString *path = in->paths[i];
+        if (!realpath(path.fileSystemRepresentation, resolved)) return YES;
+        if (!path.isAbsolutePath) path = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
+        for (NSString *dir in @[path, [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)]]) {
+            NSString *parent = dir;
+            do {
+                struct stat st;
+                parent = parent.stringByDeletingLastPathComponent;
+                if (!parent.length || stat(parent.fileSystemRepresentation, &st) || sameFile(&st, root)) return YES;
+            } while (parent.length > 1);
+        }
+    }
+    return NO;
+}
+
+static void openCache(KPInputs *in) {
+    NSArray<NSString *> *parts = [env(@"alfred_workflow_cache") componentsSeparatedByString:@"/"];
+    if (parts.count < 2 || parts[0].length || ![parts.lastObject isEqualToString:@"com.gholts.keepass"]) return;
+    int fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    for (NSUInteger i = 1; i < parts.count && fd >= 0; i++) {
+        NSString *part = parts[i];
+        int next = !part.length || [part isEqualToString:@"."] || [part isEqualToString:@".."] ? -1 : openDirectory(fd, part, i + 1 == parts.count);
+        close(fd);
+        fd = next;
+    }
     struct stat st;
-    if (stat(path.fileSystemRepresentation, &st)) return nil;
-    return [NSString stringWithFormat:@"%@|%llu|%llu|%lld|%ld.%09ld", path, (unsigned long long)st.st_dev,
-                                      (unsigned long long)st.st_ino, (long long)st.st_size, (long)st.st_mtimespec.tv_sec,
-                                      (long)st.st_mtimespec.tv_nsec];
+    if (!ownedDirectory(fd, &st, 022) || insideCache(in, &st)) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    in->root = fd;
+    int slot = openDirectory(fd, @"search-v5", YES);
+    if (ownedDirectory(slot, &st, 077)) in->slot = slot;
+    else if (slot >= 0) close(slot);
 }
 
-static NSString *cacheKey(NSString **error) {
-    NSString *db = configPath(@"database_path"), *keyFile = configPath(@"keyfile_path");
-    if (!db.length) {
-        fail(error, @"Choose a database in Workflow Configuration.");
-        return nil;
-    }
-    NSString *dbID = identity(db);
-    if (!dbID) {
-        fail(error, @"The database file doesn't exist.");
-        return nil;
-    }
-    NSString *keyID = @"";
-    if (keyFile.length && !(keyID = identity(keyFile))) {
-        fail(error, @"The key file doesn't exist.");
-        return nil;
-    }
-    return [NSString stringWithFormat:@"4|%@|%@", dbID, keyID];
+static BOOL lockCache(KPInputs *in) { return in->root >= 0 && !flock(in->root, LOCK_EX | LOCK_NB); }
+
+static BOOL replaceable(KPInputs *in, int dir, const char *name, const struct stat *seen) {
+    struct stat st;
+    return stable(in) && !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_nlink == 1 &&
+           st.st_uid == getuid() && (!seen || sameFile(&st, seen)) && !sameFile(&st, &in->stats[0]) && !sameFile(&st, &in->stats[1]);
 }
 
-static void removeIndex(void) {
-    NSString *dir = cacheDirectory();
-    int fd = open(dir.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return;
-    unlinkat(fd, "index.json", 0);
-    int scan = dup(fd);
-    DIR *d = scan < 0 ? NULL : fdopendir(scan);
-    if (!d && scan >= 0) close(scan);
-    struct dirent *item;
-    while (d && (item = readdir(d)))
-        if (!strncmp(item->d_name, ".index.", 7)) unlinkat(fd, item->d_name, 0);
-    if (d) closedir(d);
-    close(fd);
+static void removeFile(KPInputs *in, int dir, const char *name, const struct stat *seen) {
+    if (!lockCache(in)) return;
+    if (replaceable(in, dir, name, seen)) unlinkat(dir, name, 0);
+    flock(in->root, LOCK_UN);
 }
 
 static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key] > 0; }
@@ -68,15 +145,14 @@ static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key
 NSDictionary *indexEntry(KPEntry *e) {
     NSMutableArray *hidden = [NSMutableArray array];
     NSMutableDictionary *entry = [NSMutableDictionary dictionary];
-    for (NSArray *pair in @[@[@"title", @"Title"], @[@"username", @"UserName"], @[@"url", @"URL"]]) {
+    for (NSArray *pair in @[@[@"title", @"Title", @"title"], @[@"username", @"UserName", @"username"], @[@"host", @"URL", @"url"]]) {
         BOOL secret = isSecretKey(e, pair[1]);
-        if (secret && hasValue(e, pair[1])) [hidden addObject:pair[0]];
-        entry[pair[0]] = secret ? @"" : clip(e.strings[pair[1]] ?: @"", maxIndexedLength);
+        if (secret && hasValue(e, pair[1])) [hidden addObject:pair[2]];
+        NSString *value = secret ? @"" : e.strings[pair[1]] ?: @"";
+        entry[pair[0]] = clip([pair[2] isEqualToString:@"url"] ? hostOf(value) : value, maxIndexedLength);
     }
     NSMutableArray *attributes = [NSMutableArray array];
-    for (NSString *name in customKeys(e))
-        [attributes addObject:@{@"name": clip(name, 256), @"id": fieldID(name),
-                                @"protected": @(isSecretKey(e, name))}];
+    for (NSString *name in customKeys(e)) [attributes addObject:@{@"name": clip(name, 256), @"id": fieldID(name)}];
     NSMutableArray *attachments = [NSMutableArray array];
     for (NSString *name in e.attachmentNames) {
         if (attachments.count >= 256) break;
@@ -96,25 +172,18 @@ NSDictionary *indexEntry(KPEntry *e) {
         @"tags": clip(e.tags ?: @"", maxIndexedLength),
         @"password": @(hasValue(e, @"Password")),
         @"notes": @(hasValue(e, @"Notes")),
-        @"notesProtected": @(isSecretKey(e, @"Notes")),
-        @"totp": @(hasTotp(e.strings)),
+        @"hasUrl": @(hasValue(e, @"URL")),
         @"attributes": attributes,
         @"attachments": attachments,
     }];
     return entry;
 }
 
-static NSArray<NSString *> *indexKeys(void) {
-    static NSArray *keys;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        keys = @[@"uuid", @"title", @"username", @"url", @"hidden", @"group", @"tags", @"password", @"notes",
-                 @"notesProtected", @"totp", @"attributes", @"attachments"];
-    });
-    return keys;
-}
-
 static BOOL isKind(id value, Class kind) { return [value isKindOfClass:kind]; }
+
+static BOOL isText(id value, NSUInteger limit) { return isKind(value, NSString.class) && [value length] <= limit; }
+
+static BOOL isFlag(id value) { return value == (id)kCFBooleanTrue || value == (id)kCFBooleanFalse; }
 
 static BOOL isHexID(id value, NSUInteger length) {
     if (!isKind(value, NSString.class) || [value length] != length || length > 64) return NO;
@@ -125,49 +194,50 @@ static BOOL isHexID(id value, NSUInteger length) {
     return YES;
 }
 
-static BOOL stringArray(id value) {
-    if (!isKind(value, NSArray.class)) return NO;
-    for (id item in value)
-        if (!isKind(item, NSString.class)) return NO;
+static BOOL validNames(id list, NSUInteger keys) {
+    if (!isKind(list, NSArray.class) || [list count] > 256) return NO;
+    for (id a in list)
+        if (!isKind(a, NSDictionary.class) || [a count] != keys || !isText(a[@"name"], 256) || !isHexID(a[@"id"], 64) ||
+            (keys == 3 && !isFlag(a[@"protected"])))
+            return NO;
     return YES;
 }
 
-static BOOL validEntry(id e, NSMutableSet *seen) {
-    if (!isKind(e, NSDictionary.class) || [e count] != indexKeys().count) return NO;
-    for (NSString *key in indexKeys())
-        if (!e[key]) return NO;
+static BOOL validEntry(id e, NSMutableSet *seen, BOOL legacy) {
+    NSString *address = legacy ? @"url" : @"host";
+    NSArray *texts = @[@"title", @"username", @"tags", address];
+    NSArray *flags = legacy ? @[@"password", @"notes", @"notesProtected", @"totp"] : @[@"password", @"notes", @"hasUrl"];
+    if (!isKind(e, NSDictionary.class) || [e count] != texts.count + flags.count + 5) return NO;
+    for (NSString *key in texts)
+        if (!isText(e[key], maxIndexedLength)) return NO;
+    for (NSString *key in flags)
+        if (!isFlag(e[key])) return NO;
     if (!isHexID(e[@"uuid"], 32) || [seen containsObject:e[@"uuid"]]) return NO;
     [seen addObject:e[@"uuid"]];
-    for (NSString *key in @[@"title", @"username", @"url", @"tags"])
-        if (!isKind(e[key], NSString.class)) return NO;
-    for (NSString *key in @[@"password", @"notes", @"notesProtected", @"totp"])
-        if (!isKind(e[key], NSNumber.class)) return NO;
-    if (!stringArray(e[@"group"]) || !stringArray(e[@"hidden"])) return NO;
-    for (NSString *name in e[@"hidden"])
-        if (!([name isEqualToString:@"title"] || [name isEqualToString:@"username"] || [name isEqualToString:@"url"])) return NO;
-    if (!isKind(e[@"attributes"], NSArray.class) || !isKind(e[@"attachments"], NSArray.class)) return NO;
-    for (id a in e[@"attributes"])
-        if (!isKind(a, NSDictionary.class) || [a count] != 3 || !isKind(a[@"name"], NSString.class) ||
-            !isHexID(a[@"id"], 64) || !isKind(a[@"protected"], NSNumber.class))
-            return NO;
-    for (id a in e[@"attachments"])
-        if (!isKind(a, NSDictionary.class) || [a count] != 2 || !isKind(a[@"name"], NSString.class) || !isHexID(a[@"id"], 64))
-            return NO;
-    return YES;
+    if (!isKind(e[@"group"], NSArray.class) || [e[@"group"] count] > 32 || !isKind(e[@"hidden"], NSArray.class) || [e[@"hidden"] count] > 3)
+        return NO;
+    for (id name in e[@"group"])
+        if (!isText(name, 256)) return NO;
+    for (id name in e[@"hidden"]) {
+        if (!isKind(name, NSString.class) || ![@[@"title", @"username", @"url"] containsObject:name]) return NO;
+        if ([e[[name isEqualToString:@"url"] ? address : name] length]) return NO;
+    }
+    if (!legacy && [e[@"host"] length] && e[@"hasUrl"] != (id)kCFBooleanTrue) return NO;
+    return validNames(e[@"attributes"], legacy ? 3 : 2) && validNames(e[@"attachments"], 2);
 }
 
-static BOOL validEntries(id entries) {
-    if (!isKind(entries, NSArray.class)) return NO;
+static BOOL validEntries(id entries, BOOL legacy) {
+    if (!isKind(entries, NSArray.class) || [entries count] > maxEntries) return NO;
     NSMutableSet *seen = keyedSet();
     for (id e in entries)
-        if (!validEntry(e, seen)) return NO;
+        if (!validEntry(e, seen, legacy)) return NO;
     return YES;
 }
 
 static NSUInteger indexCost(NSDictionary *e) {
-    NSUInteger cost = 192 + [e[@"title"] length] + [e[@"username"] length] + [e[@"url"] length] + [e[@"tags"] length];
+    NSUInteger cost = 192 + [e[@"title"] length] + [e[@"username"] length] + [e[@"host"] length] + [e[@"tags"] length];
     for (NSString *name in e[@"group"]) cost += name.length + 4;
-    for (NSDictionary *a in e[@"attributes"]) cost += [a[@"name"] length] + 110;
+    for (NSDictionary *a in e[@"attributes"]) cost += [a[@"name"] length] + 90;
     for (NSDictionary *a in e[@"attachments"]) cost += [a[@"name"] length] + 90;
     return cost;
 }
@@ -177,13 +247,15 @@ static NSArray<NSDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
     NSUInteger budget = 0;
     for (KPEntry *e in db.entries) {
         if (e.recycled) continue;
-        NSDictionary *entry = indexEntry(e);
-        budget += indexCost(entry);
+        @autoreleasepool {
+            NSDictionary *entry = indexEntry(e);
+            budget += indexCost(entry);
+            if (budget <= maxCacheSize) [entries addObject:entry];
+        }
         if (budget > maxCacheSize) {
             fail(error, msgTooLarge);
             return nil;
         }
-        [entries addObject:entry];
     }
     if (db.failed) {
         fail(error, msgCorrupt);
@@ -196,123 +268,236 @@ static NSArray<NSDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
     return entries;
 }
 
-static BOOL ensureDirectory(NSString *dir) {
-    if (mkdir(dir.fileSystemRepresentation, 0700) && errno != EEXIST) {
-        [NSFileManager.defaultManager createDirectoryAtPath:dir
-                                withIntermediateDirectories:YES
-                                                 attributes:@{NSFilePosixPermissions: @0700}
-                                                      error:nil];
-    }
-    struct stat st;
-    return !lstat(dir.fileSystemRepresentation, &st) && S_ISDIR(st.st_mode) && st.st_uid == getuid();
+static void indexKeys(KPInputs *in, const uint8_t salt[32], uint8_t enc[32], uint8_t mac[32]) {
+    static const char encLabel[] = "com.gholts.keepass.index.v5.enc\x01", macLabel[] = "com.gholts.keepass.index.v5.mac\x01";
+    uint8_t material[64], prk[32];
+    memcpy(material, in->key, 32);
+    memcpy(material + 32, in->header, 32);
+    CCHmac(kCCHmacAlgSHA256, salt, 32, material, sizeof material, prk);
+    CCHmac(kCCHmacAlgSHA256, prk, sizeof prk, encLabel, sizeof encLabel - 1, enc);
+    CCHmac(kCCHmacAlgSHA256, prk, sizeof prk, macLabel, sizeof macLabel - 1, mac);
+    wipe(material, sizeof material);
+    wipe(prk, sizeof prk);
 }
 
-static NSDictionary *readCache(NSString *key) {
-    int dir = open(cacheDirectory().fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    struct stat st;
-    int fd = dir >= 0 && !fstat(dir, &st) && st.st_uid == getuid() ? openat(dir, "index.json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
-    if (dir >= 0) close(dir);
-    if (fd < 0) return nil;
+static void indexTag(KPInputs *in, const uint8_t mac[32], const uint8_t *file, size_t n, uint8_t tag[32]) {
+    NSMutableData *associated = [NSMutableData data];
+    uint8_t field[8];
+    for (int i = 0; i < 2; i++) {
+        NSData *path = [in->paths[i] dataUsingEncoding:NSUTF8StringEncoding];
+        const struct stat *st = &in->stats[i];
+        int64_t values[7] = {st->st_dev,
+                             (int64_t)st->st_ino,
+                             st->st_size,
+                             st->st_mtimespec.tv_sec,
+                             st->st_mtimespec.tv_nsec,
+                             st->st_ctimespec.tv_sec,
+                             st->st_ctimespec.tv_nsec};
+        put32(field, (uint32_t)path.length);
+        [associated appendBytes:field length:4];
+        [associated appendData:path];
+        for (int k = 0; k < 7; k++) {
+            put64(field, (uint64_t)values[k]);
+            [associated appendBytes:field length:8];
+        }
+    }
+    put32(field, (uint32_t)associated.length);
+    CCHmacContext hmac;
+    CCHmacInit(&hmac, kCCHmacAlgSHA256, mac, 32);
+    CCHmacUpdate(&hmac, file, 52);
+    CCHmacUpdate(&hmac, field, 4);
+    CCHmacUpdate(&hmac, associated.bytes, associated.length);
+    CCHmacUpdate(&hmac, file + 52, n - 52);
+    CCHmacFinal(&hmac, tag);
+    wipe(&hmac, sizeof hmac);
+}
+
+static BOOL indexCrypt(KPInputs *in, Buffer *b, size_t length, BOOL sealing) {
+    uint8_t enc[32], mac[32], tag[32], *stored = b->p + b->n - 32;
+    Stream s;
+    indexKeys(in, b->p + 8, enc, mac);
+    chachaInit(&s, enc, b->p + 40, 0);
+    if (sealing) streamXor(&s, b->p + 52, length);
+    indexTag(in, mac, b->p, b->n - 32, tag);
+    BOOL ok = sealing || macEqual(tag, stored, 32);
+    if (sealing) memcpy(stored, tag, 32);
+    else if (ok) streamXor(&s, b->p + 52, length);
+    wipe(&s, sizeof s);
+    wipe(enc, sizeof enc);
+    wipe(mac, sizeof mac);
+    return ok;
+}
+
+static BOOL readIndex(KPInputs *in, Buffer *b, BOOL whole) {
+    if (in->slot < 0) return NO;
+    int fd = openat(in->slot, "index", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    struct stat st = {0};
+    BOOL found = privateFile(fd, &st, 0600) && (uint64_t)st.st_size >= indexOverhead && (uint64_t)st.st_size <= maxCacheSize &&
+                 readAll(fd, b, maxCacheSize) && b->n == (size_t)st.st_size && !memcmp(b->p, indexMagic, sizeof indexMagic);
+    if (fd >= 0) close(fd);
+    BOOL ok = found && in->hasHeader && indexCrypt(in, b, whole ? b->n - 84 : 1, NO);
+    in->index = st;
+    in->stale = found && !ok;
+    return ok && b->p[52] <= 1 && (!whole || (b->n > indexOverhead + 1 && b->p[53] == '[' && b->p[54]));
+}
+
+static BOOL writeAll(int fd, const uint8_t *p, size_t left) {
+    while (left) {
+        ssize_t wrote = write(fd, p, left);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) return NO;
+        p += wrote;
+        left -= (size_t)wrote;
+    }
+    return YES;
+}
+
+static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
+    if (in->slot < 0 || !in->hasHeader || !validEntries(entries, NO)) return YES;
     Buffer b = {0};
-    BOOL ok = !fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 077) && st.st_size > 0 &&
-              (uint64_t)st.st_size <= maxCacheSize && readAll(fd, &b, maxCacheSize);
-    close(fd);
-    NSDictionary *cache = nil;
-    if (ok && b.n) {
-        cache = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:b.p length:b.n freeWhenDone:NO]
-                                                options:0
-                                                  error:nil];
-        if (!isKind(cache, NSDictionary.class) || cache.count != 3 || !isKind(cache[@"key"], NSString.class) ||
-            ![cache[@"key"] isEqualToString:key] || !isKind(cache[@"emptyPassword"], NSNumber.class) ||
-            !validEntries(cache[@"entries"]))
-            cache = nil;
+    @autoreleasepool {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:entries options:0 error:nil];
+        if (json.length > maxCacheSize - indexOverhead) return NO;
+        if (!json.length || !bufferReserve(&b, json.length + indexOverhead, maxCacheSize)) return YES;
+        b.n = json.length + indexOverhead;
+        memcpy(b.p, indexMagic, sizeof indexMagic);
+        arc4random_buf(b.p + 8, 44);
+        b.p[52] = emptyPassword;
+        memcpy(b.p + 53, json.bytes, json.length);
     }
-    bufferFree(&b);
-    return cache;
-}
-
-static BOOL writeCache(NSString *key, BOOL emptyPassword, NSArray *entries) {
-    NSString *dir = cacheDirectory();
-    if (!ensureDirectory(dir)) return YES;
-    removeIndex();
-    if (!validEntries(entries)) return YES;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"key": key, @"emptyPassword": @(emptyPassword), @"entries": entries}
-                                                   options:0
-                                                     error:nil];
-    if (!data.length) return YES;
-    if (data.length > maxCacheSize) return NO;
-    NSString *tmp = [dir stringByAppendingPathComponent:[NSString stringWithFormat:@".index.%@", NSUUID.UUID.UUIDString]];
+    indexCrypt(in, &b, b.n - 84, YES);
+    char name[48];
+    snprintf(name, sizeof name, ".tmp.%s", NSUUID.UUID.UUIDString.UTF8String);
     sigset_t block, previous;
     sigemptyset(&block);
     sigaddset(&block, SIGTERM);
     sigaddset(&block, SIGINT);
     sigaddset(&block, SIGHUP);
     sigprocmask(SIG_BLOCK, &block, &previous);
-    int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd >= 0) {
-        const uint8_t *p = data.bytes;
-        size_t left = data.length;
-        BOOL ok = YES;
-        while (left && ok) {
-            ssize_t wrote = write(fd, p, left);
-            if (wrote < 0 && errno == EINTR) continue;
-            if (wrote <= 0) ok = NO;
-            else {
-                p += wrote;
-                left -= (size_t)wrote;
-            }
+    if (lockCache(in)) {
+        struct stat made, st;
+        int old = openat(in->slot, "index", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), code = errno;
+        BOOL absent = old < 0 && code == ENOENT, ok = stable(in) && (absent || privateFile(old, &st, 0600));
+        if (old >= 0) close(old);
+        int fd = ok ? openat(in->slot, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+        if (fd >= 0) {
+            ok = !fstat(fd, &made) && writeAll(fd, b.p, b.n) && !fsync(fd);
+            ok = !close(fd) && ok && replaceable(in, in->slot, name, &made);
+            ok = ok && (absent ? !renameatx_np(in->slot, name, in->slot, "index", RENAME_EXCL)
+                               : replaceable(in, in->slot, "index", &st) && !renameat(in->slot, name, in->slot, "index"));
+            if (!ok && replaceable(in, in->slot, name, &made)) unlinkat(in->slot, name, 0);
         }
-        ok = !fsync(fd) && ok;
-        ok = !close(fd) && ok;
-        if (!ok || rename(tmp.fileSystemRepresentation, indexPath().fileSystemRepresentation)) unlink(tmp.fileSystemRepresentation);
+        flock(in->root, LOCK_UN);
     }
     sigprocmask(SIG_SETMASK, &previous, NULL);
+    bufferFree(&b);
     return YES;
 }
 
-static KPDatabase *unlockWith(BOOL preferEmpty, NSString **error) {
-    NSString *db = configPath(@"database_path");
-    if (!db.length) {
-        removeIndex();
-        fail(error, @"Choose a database in Workflow Configuration.");
-        return nil;
+static BOOL legacyIndex(int dir, const char *name, struct stat *st) {
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    Buffer b = {0};
+    struct stat after;
+    BOOL ok = privateFile(fd, st, 0700) && st->st_size > 0 && (uint64_t)st->st_size <= maxCacheSize && readAll(fd, &b, maxCacheSize) &&
+              b.n == (size_t)st->st_size && !fstat(fd, &after) && unchanged(st, &after);
+    if (fd >= 0) close(fd);
+    @autoreleasepool {
+        NSDictionary *cache = ok ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:b.p length:b.n freeWhenDone:NO]
+                                                                     options:0
+                                                                       error:nil]
+                                 : nil;
+        ok = isKind(cache, NSDictionary.class) && cache.count == 3 && isKind(cache[@"key"], NSString.class) &&
+             [cache[@"key"] hasPrefix:@"4|"] && isFlag(cache[@"emptyPassword"]) && validEntries(cache[@"entries"], YES);
     }
-    NSString *failure = nil;
-    KPDatabase *result = openDatabase(db, nil, configPath(@"keyfile_path"), preferEmpty, &failure);
-    if (!result) {
-        removeIndex();
-        fail(error, failure);
-    }
-    return result;
+    bufferFree(&b);
+    return ok;
 }
 
-static KPDatabase *unlock(NSString **error) {
-    BOOL preferEmpty = NO;
-    if (configPath(@"keyfile_path").length) {
-        NSString *key = cacheKey(NULL);
-        preferEmpty = key && [readCache(key)[@"emptyPassword"] boolValue];
+static void retireLegacy(KPInputs *in) {
+    if (in->root < 0) return;
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithObject:@"index.json"];
+    int scan = openat(in->root, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *d = scan < 0 ? NULL : fdopendir(scan);
+    if (!d && scan >= 0) close(scan);
+    struct dirent *item;
+    while (d && (item = readdir(d))) {
+        NSString *name = @(item->d_name);
+        NSString *uuid = name.length == 43 && [name hasPrefix:@".index."] ? [name substringFromIndex:7] : nil;
+        if (uuid && [[[NSUUID alloc] initWithUUIDString:uuid].UUIDString isEqualToString:uuid]) [names addObject:name];
     }
-    return unlockWith(preferEmpty, error);
+    if (d) closedir(d);
+    for (NSString *name in names) {
+        struct stat st;
+        if (legacyIndex(in->root, name.fileSystemRepresentation, &st)) removeFile(in, in->root, name.fileSystemRepresentation, &st);
+    }
+}
+
+__attribute__((ns_returns_retained)) static KPInputs *openInputs(NSString **error) {
+    KPInputs *in = [KPInputs new];
+    NSArray<NSArray<NSString *> *> *messages = @[
+        @[@"database_path", @"Choose a database in Workflow Configuration.", @"The database file doesn't exist.",
+          @"The database path isn't a file.", @"The database file can't be read."],
+        @[@"keyfile_path", @"Choose a key file in Workflow Configuration.", @"The key file doesn't exist.", @"The key file can't be used.",
+          @"The key file can't be read."],
+    ];
+    for (int i = 0; i < 2; i++) {
+        NSString *path = in->paths[i] = configPath(messages[i][0]);
+        if (!path.length) {
+            fail(error, messages[i][1]);
+            return nil;
+        }
+        NSCharacterSet *nul = [NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)];
+        int code = ENOENT;
+        if ([path rangeOfCharacterFromSet:nul].location == NSNotFound && (in->fds[i] = openRegular(path, &in->stats[i])) < 0) code = errno;
+        if (in->fds[i] < 0) {
+            fail(error, messages[i][code == ENOENT ? 2 : code == EFTYPE ? 3 : 4]);
+            return nil;
+        }
+    }
+    if (!keyFileKey(in->fds[1], &in->stats[1], in->key, error)) return nil;
+    in->hasHeader = databaseHeader(in->fds[0], in->header);
+    openCache(in);
+    retireLegacy(in);
+    return in;
+}
+
+static KPDatabase *unlock(KPInputs *in, BOOL preferEmpty, NSString **error) {
+    KPDatabase *db = openDatabase(in->fds[0], in->key, preferEmpty, error);
+    if (!db && in->stale) removeFile(in, in->slot, "index", &in->index);
+    return db;
 }
 
 NSArray<NSDictionary *> *loadIndex(NSString **error) {
-    NSString *key = cacheKey(error);
-    if (!key) {
-        removeIndex();
-        return nil;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        NSString *failure = nil;
+        KPInputs *in = openInputs(&failure);
+        if (!in) {
+            fail(error, failure);
+            return nil;
+        }
+        NSArray *entries = nil;
+        Buffer b = {0};
+        if (readIndex(in, &b, YES)) {
+            entries = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytesNoCopy:b.p + 53 length:b.n - indexOverhead freeWhenDone:NO]
+                                                      options:0
+                                                        error:nil];
+            if (!validEntries(entries, NO)) entries = nil;
+        }
+        bufferFree(&b);
+        if (!entries) {
+            KPDatabase *db = unlock(in, NO, &failure);
+            entries = db ? buildIndex(db, &failure) : nil;
+            if (entries && !writeIndex(in, db.emptyPassword, entries)) {
+                entries = nil;
+                failure = msgTooLarge;
+            }
+        }
+        if (!stable(in)) continue;
+        if (!entries) fail(error, failure);
+        return entries;
     }
-    NSDictionary *cache = readCache(key);
-    if (cache) return cache[@"entries"];
-    removeIndex();
-    KPDatabase *db = unlockWith(NO, error);
-    if (!db) return nil;
-    NSArray *entries = buildIndex(db, error);
-    if (!entries || !writeCache(key, db.emptyPassword, entries)) {
-        removeIndex();
-        fail(error, db.failed ? msgCorrupt : msgTooLarge);
-        return nil;
-    }
-    return entries;
+    fail(error, @"The database file can't be read.");
+    return nil;
 }
 
 NSDictionary *findIndexed(NSString *uuid, NSString **error) {
@@ -325,8 +510,23 @@ NSDictionary *findIndexed(NSString *uuid, NSString **error) {
 }
 
 KPEntry *findEntry(KPDatabase **dbOut, NSString *uuid, NSString **error) {
-    KPDatabase *db = unlock(error);
-    if (!db) return nil;
+    KPDatabase *db = nil;
+    NSString *failure = nil;
+    for (int attempt = 0; attempt < 2 && !db; attempt++) {
+        KPInputs *in = openInputs(&failure);
+        if (!in) break;
+        Buffer b = {0};
+        BOOL preferEmpty = readIndex(in, &b, NO) && b.p[52];
+        bufferFree(&b);
+        db = unlock(in, preferEmpty, &failure);
+        if (stable(in)) break;
+        db = nil;
+        failure = @"The database file can't be read.";
+    }
+    if (!db) {
+        fail(error, failure);
+        return nil;
+    }
     KPEntry *entry = db.byUUID[uuid];
     if (!entry || entry.recycled) {
         fail(error, @"This entry no longer exists.");

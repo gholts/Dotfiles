@@ -56,6 +56,6 @@ NSString *displayTitle(NSDictionary *e) {
     if ([e[@"title"] length]) return e[@"title"];
     if (isHidden(e, @"username")) return mask;
     if ([e[@"username"] length]) return e[@"username"];
-    NSString *host = hostOf(visible(e, @"url"));
+    NSString *host = e[@"host"];
     return host.length ? host : @"Untitled";
 }

@@ -368,16 +368,27 @@ BOOL readAll(int fd, Buffer *b, size_t limit) {
             if (b->n >= limit) {
                 uint8_t probe;
                 ssize_t extra;
-                do extra = read(fd, &probe, 1);
+                do extra = pread(fd, &probe, 1, (off_t)b->n);
                 while (extra < 0 && errno == EINTR);
                 return extra == 0;
             }
             if (!bufferReserve(b, MIN((size_t)65536, limit - b->n), limit)) return NO;
         }
-        ssize_t got = read(fd, b->p + b->n, b->cap - b->n);
+        ssize_t got = pread(fd, b->p + b->n, b->cap - b->n, (off_t)b->n);
         if (got < 0 && errno == EINTR) continue;
         if (got < 0) return NO;
         if (got == 0) return YES;
         b->n += (size_t)got;
     }
+}
+
+BOOL readAt(int fd, uint8_t *p, size_t n, uint64_t offset) {
+    size_t done = 0;
+    while (done < n) {
+        ssize_t got = pread(fd, p + done, n - done, (off_t)(offset + done));
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return NO;
+        done += (size_t)got;
+    }
+    return YES;
 }
