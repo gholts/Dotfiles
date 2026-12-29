@@ -43,7 +43,7 @@ int list(NSString *queryText) {
     }
     NSMutableArray *items = [NSMutableArray arrayWithCapacity:entries.count];
     for (NSDictionary *e in entries) {
-        NSString *group = [e[@"group"] componentsJoinedByString:@" / "];
+        NSString *group = [e[@"group"] componentsJoinedByString:@"/"];
         NSString *username = visible(e, @"username");
         NSMutableArray *subtitle = [NSMutableArray array];
         if (isHidden(e, @"username")) [subtitle addObject:mask];
@@ -62,7 +62,7 @@ int list(NSString *queryText) {
             };
         [items addObject:@{
             @"title": displayedLine(displayTitle(e)),
-            @"subtitle": displayedLine([subtitle componentsJoinedByString:@" · "]),
+            @"subtitle": displayedLine([subtitle componentsJoinedByString:@"/"]),
             @"arg": e[@"uuid"],
             @"icon": @{@"path": @"icon.png"},
             @"valid": @([e[@"password"] boolValue]),

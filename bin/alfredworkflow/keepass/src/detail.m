@@ -75,7 +75,7 @@ int view(NSString *uuid) {
             @"relayout": @YES,
             @"ids": @{
                 @"title": @{@"text": displayedLine(displayTitle(e))},
-                @"group": @{@"text": displayedLine([e[@"group"] componentsJoinedByString:@" / "])},
+                @"group": @{@"text": displayedLine([e[@"group"] componentsJoinedByString:@"/"])},
                 @"fields": @{@"data": @{@"src": data}, @"constraints": fieldsConstraints(data.count)},
             },
         },
