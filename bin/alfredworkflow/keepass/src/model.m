@@ -23,7 +23,7 @@ NSData *wipingData(const void *bytes, size_t length) {
                                    }];
 }
 
-static BOOL utf16Length(const uint8_t *p, size_t n, NSUInteger *length) {
+static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) {
     size_t i = n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3) ? 3 : 0;
     NSUInteger units = 0;
     while (i < n) {
@@ -35,6 +35,16 @@ static BOOL utf16Length(const uint8_t *p, size_t n, NSUInteger *length) {
         if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] > 0x9F) || (c == 0xF0 && p[i + 1] < 0x90) ||
             (c == 0xF4 && p[i + 1] > 0x8F))
             return NO;
+        if (out) {
+            uint32_t point = more ? c & (0x3Fu >> more) : c;
+            for (size_t k = 1; k <= more; k++) point = point << 6 | (p[i + k] & 0x3F);
+            if (more == 3) {
+                out[units] = (unichar)(0xD7C0 + (point >> 10));
+                out[units + 1] = (unichar)(0xDC00 | (point & 0x3FF));
+            } else {
+                out[units] = (unichar)point;
+            }
+        }
         units += more == 3 ? 2 : 1;
         i += more + 1;
     }
@@ -165,28 +175,42 @@ static BOOL utf16Length(const uint8_t *p, size_t n, NSUInteger *length) {
     return field ? field->_length : 0;
 }
 
-- (NSString *)objectForKeyedSubscript:(NSString *)key {
+- (BOOL)read:(NSString *)key with:(void (^)(const unichar *units, NSUInteger length))use {
     KPField *field = _fields[key];
-    if (!field) return nil;
-    NSString *value = nil;
-    if (field->_encrypted) {
-        uint8_t *copy = malloc(MAX(field->_size, (size_t)1));
-        if (copy) {
-            memcpy(copy, field->_bytes, field->_size);
-            Stream stream = _shared->_stream;
-            streamSeek(&stream, field->_offset);
-            streamXor(&stream, copy, field->_size);
-            wipe(&stream, sizeof stream);
-            value = [[NSString alloc] initWithBytes:copy length:field->_size encoding:NSUTF8StringEncoding];
-            wipe(copy, field->_size);
-            free(copy);
-        }
-    } else {
-        value = [[NSString alloc] initWithCharacters:(const unichar *)field->_bytes length:field->_length];
+    if (!field) return NO;
+    if (!field->_encrypted) {
+        use((const unichar *)(const void *)field->_bytes, field->_length);
+        return YES;
     }
-    if (value && value.length == field->_length) return value;
-    _shared->_failed = YES;
-    return nil;
+    size_t size = field->_size;
+    uint8_t *copy = malloc(MAX(size, (size_t)1));
+    unichar *units = malloc(MAX(size, (size_t)1) * sizeof(unichar));
+    NSUInteger length = 0;
+    BOOL ok = copy && units;
+    if (ok) {
+        memcpy(copy, field->_bytes, size);
+        Stream stream = _shared->_stream;
+        streamSeek(&stream, field->_offset);
+        streamXor(&stream, copy, size);
+        wipe(&stream, sizeof stream);
+        ok = utf16(copy, size, units, &length) && length == field->_length;
+        if (ok) use(units, length);
+        wipe(copy, size);
+        wipe(units, size * sizeof(unichar));
+    }
+    free(copy);
+    free(units);
+    if (!ok) _shared->_failed = YES;
+    return ok;
+}
+
+- (NSString *)objectForKeyedSubscript:(NSString *)key {
+    __block NSString *value = nil;
+    BOOL found = [self read:key with:^(const unichar *units, NSUInteger length) {
+        value = [[NSString alloc] initWithCharacters:units length:length];
+    }];
+    if (found && !value) _shared->_failed = YES;
+    return value;
 }
 
 - (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
@@ -431,7 +455,7 @@ static BOOL utf16Length(const uint8_t *p, size_t n, NSUInteger *length) {
             streamXor(_stream, _decoded.p, _decoded.n);
             _offset += _decoded.n;
         }
-        if (field && !utf16Length(_decoded.p, _decoded.n, &field->_length)) field = nil;
+        if (field && !utf16(_decoded.p, _decoded.n, NULL, &field->_length)) field = nil;
     } else if (isValue) {
         field = [[KPField alloc] initWithBytes:_units.p size:_units.n];
     }

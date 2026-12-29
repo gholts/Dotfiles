@@ -11,22 +11,29 @@ BOOL hasReference(NSString *value) {
     return value && [value rangeOfString:@"{REF:" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
+static NSData *unitsDigest(const unichar *units, NSUInteger length, const uint8_t key[32]) {
+    uint8_t digest[32];
+    CCHmac(kCCHmacAlgSHA256, key, 32, units, length * sizeof(unichar), digest);
+    return [NSData dataWithBytes:digest length:sizeof digest];
+}
+
 static NSData *valueDigest(NSString *value, const uint8_t key[32]) {
     NSUInteger size = value.length * sizeof(unichar);
     unichar *chars = malloc(MAX(size, (NSUInteger)1));
     if (!chars) return nil;
     [value getCharacters:chars range:NSMakeRange(0, value.length)];
-    uint8_t digest[32];
-    CCHmac(kCCHmacAlgSHA256, key, 32, chars, size, digest);
+    NSData *digest = unitsDigest(chars, value.length, key);
     wipe(chars, size);
     free(chars);
-    return [NSData dataWithBytes:digest length:sizeof digest];
+    return digest;
 }
 
 static BOOL addValue(NSMutableDictionary *map, KPEntry *e, NSString *name, const uint8_t key[32]) {
     if (![e.strings lengthOf:name]) return YES;
-    NSString *value = e.strings[name];
-    NSData *digest = value ? valueDigest(value, key) : nil;
+    __block NSData *digest = nil;
+    [e.strings read:name with:^(const unichar *units, NSUInteger length) {
+        digest = unitsDigest(units, length, key);
+    }];
     if (digest && !map[digest]) map[digest] = @[e, name];
     return digest != nil;
 }
