@@ -15,3 +15,4 @@ BOOL aesKdf(const uint8_t seed[32], uint64_t rounds, uint8_t key[32]);
 void chachaInit(Stream *c, const uint8_t key[32], const uint8_t nonce[12], uint32_t counter);
 void salsaInit(Stream *c, const uint8_t key[32], const uint8_t nonce[8]);
 void streamXor(Stream *c, uint8_t *p, size_t n);
+void streamSeek(Stream *s, uint64_t offset);

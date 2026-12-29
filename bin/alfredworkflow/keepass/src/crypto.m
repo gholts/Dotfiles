@@ -395,6 +395,21 @@ void streamXor(Stream *c, uint8_t *p, size_t n) {
     }
 }
 
+void streamSeek(Stream *s, uint64_t offset) {
+    uint64_t block = offset / 64;
+    if (s->salsa) {
+        s->s[8] = (uint32_t)block;
+        s->s[9] = (uint32_t)(block >> 32);
+    } else {
+        s->s[12] = (uint32_t)block;
+    }
+    s->pos = 64;
+    if (offset % 64) {
+        streamBlock(s);
+        s->pos = offset % 64;
+    }
+}
+
 BOOL aesKdf(const uint8_t seed[32], uint64_t rounds, uint8_t key[32]) {
     uint8_t buffer[32];
     BOOL results[2] = {NO, NO};
