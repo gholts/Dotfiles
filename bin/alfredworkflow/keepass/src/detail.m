@@ -99,7 +99,12 @@ int load(NSString *uuid) {
         NSString *key = keys[field];
         if (!isSecretKey(e, key)) values[field] = oneLine(clip(e.strings[key] ?: @"", 1u << 16));
     }
-    print(@{@"update": @{@"ids": @{@"fields": @{@"data": @{@"src": rows(indexEntry(e), values)}}}}});
+    NSArray *data = rows(indexEntry(e), values);
+    if (db.failed) {
+        print(uiError(msgCorrupt));
+        return 0;
+    }
+    print(@{@"update": @{@"ids": @{@"fields": @{@"data": @{@"src": data}}}}});
     return 0;
 }
 

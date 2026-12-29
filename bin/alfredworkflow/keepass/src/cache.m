@@ -63,7 +63,7 @@ static void removeIndex(void) {
     close(fd);
 }
 
-static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings[key] length] > 0; }
+static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key] > 0; }
 
 NSDictionary *indexEntry(KPEntry *e) {
     NSMutableArray *hidden = [NSMutableArray array];
@@ -185,6 +185,10 @@ static NSArray<NSDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
         }
         [entries addObject:entry];
     }
+    if (db.failed) {
+        fail(error, msgCorrupt);
+        return nil;
+    }
     [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
         NSComparisonResult r = [a[@"title"] localizedStandardCompare:b[@"title"]];
         return r != NSOrderedSame ? r : [[a[@"group"] componentsJoinedByString:@"/"] localizedStandardCompare:[b[@"group"] componentsJoinedByString:@"/"]];
@@ -305,7 +309,7 @@ NSArray<NSDictionary *> *loadIndex(NSString **error) {
     NSArray *entries = buildIndex(db, error);
     if (!entries || !writeCache(key, db.emptyPassword, entries)) {
         removeIndex();
-        fail(error, msgTooLarge);
+        fail(error, db.failed ? msgCorrupt : msgTooLarge);
         return nil;
     }
     return entries;

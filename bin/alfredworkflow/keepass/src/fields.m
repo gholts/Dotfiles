@@ -18,7 +18,7 @@ static NSSet<NSString *> *standardKeys(void) {
 
 BOOL isSecretKey(KPEntry *e, NSString *key) {
     return [e.protectedKeys containsObject:key] || [key hasPrefix:@"HmacOtp-"] || [key hasPrefix:@"TimeOtp-Secret"] ||
-           hasReference(e.strings[key]);
+           hasReference(e.strings[key]) || e.strings.failed;
 }
 
 NSString *fieldID(NSString *name) {
@@ -54,27 +54,29 @@ NSString *attachmentNamed(KPEntry *e, NSString *identifier) {
 }
 
 NSString *secretValue(KPDatabase *db, KPEntry *e, NSString *field, BOOL *secret, NSString **error) {
-    NSDictionary *s = e.strings;
+    KPStrings *s = e.strings;
     NSDictionary *keys = @{@"password": @"Password", @"username": @"UserName", @"url": @"URL", @"notes": @"Notes"};
     NSString *key = keys[field];
     if ([field hasPrefix:@"attribute:"]) key = customKey(e, [field substringFromIndex:10]);
     if (key) {
         *secret = [field isEqualToString:@"password"] || isSecretKey(e, key);
         NSString *value = resolve(db, s[key] ?: @"");
-        if (!value) fail(error, @"This field's references can't be resolved.");
-        return value;
+        if (value && !db.failed) return value;
+        fail(error, db.failed ? msgCorrupt : @"This field's references can't be resolved.");
+        return nil;
     }
     if ([field isEqualToString:@"totp"] || [field isEqualToString:@"totp-password"]) {
         *secret = YES;
         NSString *code = totpCode(s, time(NULL));
         if (!code) {
-            fail(error, @"This entry has no valid TOTP.");
+            fail(error, db.failed ? msgCorrupt : @"This entry has no valid TOTP.");
             return nil;
         }
         if ([field isEqualToString:@"totp"]) return code;
         NSString *password = resolve(db, s[@"Password"] ?: @"");
-        if (!password) fail(error, @"This field's references can't be resolved.");
-        return password ? [code stringByAppendingString:password] : nil;
+        if (password && !db.failed) return [code stringByAppendingString:password];
+        fail(error, db.failed ? msgCorrupt : @"This field's references can't be resolved.");
+        return nil;
     }
     fail(error, @"This field no longer exists.");
     return nil;

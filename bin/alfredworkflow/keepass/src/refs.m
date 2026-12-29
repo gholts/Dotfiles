@@ -1,3 +1,4 @@
+@import CommonCrypto;
 @import Foundation;
 
 #include "refs.h"
@@ -10,7 +11,29 @@ BOOL hasReference(NSString *value) {
     return value && [value rangeOfString:@"{REF:" options:NSCaseInsensitiveSearch].location != NSNotFound;
 }
 
-static KPEntry *referenceTarget(KPDatabase *db, NSString *searchIn, NSString *text, NSMutableDictionary *maps) {
+static NSData *valueDigest(NSString *value, const uint8_t key[32]) {
+    NSUInteger size = value.length * sizeof(unichar);
+    unichar *chars = malloc(MAX(size, (NSUInteger)1));
+    if (!chars) return nil;
+    [value getCharacters:chars range:NSMakeRange(0, value.length)];
+    uint8_t digest[32];
+    CCHmac(kCCHmacAlgSHA256, key, 32, chars, size, digest);
+    wipe(chars, size);
+    free(chars);
+    return [NSData dataWithBytes:digest length:sizeof digest];
+}
+
+static BOOL addValue(NSMutableDictionary *map, KPEntry *e, NSString *name, const uint8_t key[32]) {
+    if (![e.strings lengthOf:name]) return YES;
+    NSString *value = e.strings[name];
+    NSData *digest = value ? valueDigest(value, key) : nil;
+    if (digest && !map[digest]) map[digest] = @[e, name];
+    return digest != nil;
+}
+
+static BOOL referenceTarget(KPDatabase *db, NSString *searchIn, NSString *text, NSMutableDictionary *maps, const uint8_t key[32],
+                            KPEntry **target) {
+    *target = nil;
     if ([searchIn isEqualToString:@"I"]) {
         NSMutableString *digits = [NSMutableString string];
         for (NSUInteger i = 0; i < text.length && digits.length < 40; i++) {
@@ -18,17 +41,32 @@ static KPEntry *referenceTarget(KPDatabase *db, NSString *searchIn, NSString *te
             if (ch < 128 && hexDigit((uint8_t)ch) >= 0) [digits appendFormat:@"%C", ch];
         }
         if (digits.length == 31) [digits insertString:@"0" atIndex:0];
-        return digits.length == 32 ? db.byUUID[digits.lowercaseString] : nil;
+        if (digits.length == 32) *target = db.byUUID[digits.lowercaseString];
+        return YES;
     }
     NSMutableDictionary *map = maps[searchIn];
     if (!map) {
-        map = maps[searchIn] = keyedDictionary();
-        NSString *key = referenceFields()[searchIn];
-        for (KPEntry *e in db.searchOrder)
-            for (NSString *value in key ? @[e.strings[key] ?: @""] : e.strings.allValues)
-                if (!map[value]) map[value] = e;
+        map = maps[searchIn] = [NSMutableDictionary dictionary];
+        NSString *only = referenceFields()[searchIn];
+        for (KPEntry *e in db.searchOrder) {
+            @autoreleasepool {
+                if (only) {
+                    if (!addValue(map, e, only, key)) return NO;
+                } else {
+                    for (NSString *name in e.strings)
+                        if (!addValue(map, e, name, key)) return NO;
+                }
+            }
+        }
     }
-    return map[text];
+    NSData *digest = valueDigest(text, key);
+    if (!digest) return NO;
+    NSArray *found = map[digest];
+    if (!found) return YES;
+    KPEntry *e = found[0];
+    if (![e.strings[found[1]] isEqualToString:text]) return NO;
+    *target = e;
+    return YES;
 }
 
 static BOOL referenceParts(NSString *group, NSString **wanted, NSString **searchIn, NSString **search) {
@@ -54,6 +92,8 @@ NSString *resolve(KPDatabase *db, NSString *value) {
     NSUInteger positions[8] = {0}, replacements = 0;
     uint32_t *closes[8] = {NULL};
     BOOL failed = NO;
+    uint8_t mapKey[32];
+    arc4random_buf(mapKey, sizeof mapKey);
     NSString *pending = value;
     while (!failed) {
         if (pending) {
@@ -129,7 +169,11 @@ NSString *resolve(KPDatabase *db, NSString *value) {
             failed = YES;
             break;
         }
-        KPEntry *target = referenceTarget(db, searchIn, search, maps);
+        KPEntry *target;
+        if (!referenceTarget(db, searchIn, search, maps, mapKey, &target)) {
+            failed = YES;
+            break;
+        }
         NSString *key = referenceFields()[wanted];
         NSString *replacement = !target ? @"" : key ? target.strings[key] ?: @"" : target.uuid;
         if (hasReference(replacement)) {
@@ -140,5 +184,6 @@ NSString *resolve(KPDatabase *db, NSString *value) {
         else [out appendString:replacement];
     }
     for (NSUInteger i = 0; i < 8; i++) free(closes[i]);
-    return failed ? nil : value;
+    wipe(mapKey, sizeof mapKey);
+    return failed || db.failed ? nil : value;
 }

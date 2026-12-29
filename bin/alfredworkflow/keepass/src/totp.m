@@ -49,7 +49,9 @@ static uint32_t parseUInt(NSString *s) {
 }
 
 static NSMutableData *base32(NSString *text) {
-    NSMutableData *out = [NSMutableData data];
+    NSMutableData *out = [NSMutableData dataWithLength:text.length + 1];
+    uint8_t *bytes = out.mutableBytes;
+    size_t used = 0;
     uint64_t acc = 0;
     int bits = 0;
     for (NSUInteger i = 0; i < text.length; i++) {
@@ -66,11 +68,22 @@ static NSMutableData *base32(NSString *text) {
         bits += 5;
         if (bits >= 8) {
             bits -= 8;
-            uint8_t byte = (uint8_t)(acc >> bits);
-            [out appendBytes:&byte length:1];
+            bytes[used++] = (uint8_t)(acc >> bits);
         }
     }
-    acc = 0;
+    out.length = used;
+    return out;
+}
+
+static NSMutableData *utf8Bytes(NSString *text) {
+    NSMutableData *out = [NSMutableData dataWithLength:[text lengthOfBytesUsingEncoding:NSUTF8StringEncoding]];
+    [text getBytes:out.mutableBytes
+             maxLength:out.length
+            usedLength:NULL
+              encoding:NSUTF8StringEncoding
+               options:0
+                 range:NSMakeRange(0, text.length)
+        remainingRange:NULL];
     return out;
 }
 
@@ -78,14 +91,14 @@ static NSArray<NSString *> *keePassSecretKeys(void) {
     return @[@"TimeOtp-Secret", @"TimeOtp-Secret-Hex", @"TimeOtp-Secret-Base32", @"TimeOtp-Secret-Base64"];
 }
 
-static NSMutableData *keePassSecret(NSDictionary<NSString *, NSString *> *strings) {
+static NSMutableData *keePassSecret(KPStrings *strings) {
     for (NSString *name in keePassSecretKeys()) {
+        if (![strings lengthOf:name]) continue;
         NSString *text = strings[name];
-        if (!text.length) continue;
-        if ([name isEqualToString:@"TimeOtp-Secret"]) return [[text dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        if ([name isEqualToString:@"TimeOtp-Secret"]) return utf8Bytes(text);
         if ([name isEqualToString:@"TimeOtp-Secret-Base32"]) return base32(text);
-        NSMutableData *bytes = [[[[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
-            componentsJoinedByString:@""] dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+        NSMutableData *bytes = utf8Bytes([[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+            componentsJoinedByString:@""]);
         NSMutableData *out = [NSMutableData dataWithLength:bytes.length + 1];
         size_t used = 0;
         BOOL ok = [name isEqualToString:@"TimeOtp-Secret-Hex"] ? decodeHexBytes(bytes.bytes, bytes.length, out.mutableBytes, &used)
@@ -101,7 +114,7 @@ static NSMutableData *keePassSecret(NSDictionary<NSString *, NSString *> *string
     return nil;
 }
 
-static BOOL keePassTotp(NSDictionary<NSString *, NSString *> *strings, TotpSettings *t) {
+static BOOL keePassTotp(KPStrings *strings, TotpSettings *t) {
     NSString *length = strings[@"TimeOtp-Length"], *period = strings[@"TimeOtp-Period"], *algorithm = strings[@"TimeOtp-Algorithm"];
     if (length.length && ((t->digits = parseUInt(length)) < 1 || t->digits > 8)) return NO;
     if (period.length && ((t->period = parseUInt(period)) < 1 || t->period > 86400)) return NO;
@@ -114,12 +127,12 @@ static BOOL keePassTotp(NSDictionary<NSString *, NSString *> *strings, TotpSetti
     return t->key.length > 0;
 }
 
-static BOOL totpSettings(NSDictionary<NSString *, NSString *> *strings, TotpSettings *t) {
+static BOOL totpSettings(KPStrings *strings, TotpSettings *t) {
     NSString *raw = strings[@"TOTP Settings"], *key = strings[@"TOTP Seed"];
     *t = (TotpSettings){.digits = 6, .period = 30};
     setAlgorithm(t, @"SHA1");
     BOOL keePass = NO;
-    for (NSString *name in keePassSecretKeys()) keePass = keePass || strings[name].length > 0;
+    for (NSString *name in keePassSecretKeys()) keePass = keePass || [strings lengthOf:name];
     if (!raw && !strings[@"otp"] && keePass) return keePassTotp(strings, t);
     NSString *secret = key ?: @"";
     NSDictionary *items = nil;
@@ -163,7 +176,7 @@ static BOOL totpSettings(NSDictionary<NSString *, NSString *> *strings, TotpSett
     return t->key.length > 0;
 }
 
-NSString *totpCode(NSDictionary<NSString *, NSString *> *strings, time_t now) {
+NSString *totpCode(KPStrings *strings, time_t now) {
     TotpSettings t;
     BOOL ok = totpSettings(strings, &t);
     if (!ok) {
@@ -190,10 +203,12 @@ NSString *totpCode(NSDictionary<NSString *, NSString *> *strings, time_t now) {
         chars[position] = [alphabet characterAtIndex:(NSUInteger)(value % base)];
         value /= base;
     }
-    return [NSString stringWithCharacters:chars length:t.digits];
+    NSString *code = [NSString stringWithCharacters:chars length:t.digits];
+    wipe(chars, sizeof chars);
+    return code;
 }
 
-BOOL hasTotp(NSDictionary<NSString *, NSString *> *strings) {
+BOOL hasTotp(KPStrings *strings) {
     TotpSettings t;
     BOOL ok = totpSettings(strings, &t);
     wipe(t.key.mutableBytes, t.key.length);

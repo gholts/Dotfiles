@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common.h"
+#include "model.h"
 
-NSString *totpCode(NSDictionary<NSString *, NSString *> *strings, time_t now);
-BOOL hasTotp(NSDictionary<NSString *, NSString *> *strings);
+NSString *totpCode(KPStrings *strings, time_t now);
+BOOL hasTotp(KPStrings *strings);

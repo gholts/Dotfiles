@@ -6,6 +6,196 @@ static BOOL isTrue(NSString *value) {
     return value && ([value caseInsensitiveCompare:@"true"] == NSOrderedSame || [value isEqualToString:@"1"]);
 }
 
+static void clear(Buffer *b) {
+    wipe(b->p, b->n);
+    b->n = 0;
+}
+
+NSData *wipingData(const void *bytes, size_t length) {
+    void *copy = malloc(MAX(length, (size_t)1));
+    if (!copy) return nil;
+    if (length) memcpy(copy, bytes, length);
+    return [[NSData alloc] initWithBytesNoCopy:copy
+                                        length:length
+                                   deallocator:^(void *p, NSUInteger n) {
+                                       wipe(p, n);
+                                       free(p);
+                                   }];
+}
+
+static BOOL utf16Length(const uint8_t *p, size_t n, NSUInteger *length) {
+    size_t i = n >= 3 && !memcmp(p, "\xEF\xBB\xBF", 3) ? 3 : 0;
+    NSUInteger units = 0;
+    while (i < n) {
+        uint8_t c = p[i];
+        size_t more = c < 0x80 ? 0 : c < 0xE0 ? 1 : c < 0xF0 ? 2 : 3;
+        if ((c >= 0x80 && c < 0xC2) || c > 0xF4 || n - i <= more) return NO;
+        for (size_t k = 1; k <= more; k++)
+            if ((p[i + k] & 0xC0) != 0x80) return NO;
+        if ((c == 0xE0 && p[i + 1] < 0xA0) || (c == 0xED && p[i + 1] > 0x9F) || (c == 0xF0 && p[i + 1] < 0x90) ||
+            (c == 0xF4 && p[i + 1] > 0x8F))
+            return NO;
+        units += more == 3 ? 2 : 1;
+        i += more + 1;
+    }
+    *length = units;
+    return YES;
+}
+
+@interface KPInputStream : NSInputStream {
+@public
+    const uint8_t *_bytes;
+    size_t _left;
+    BOOL _opened;
+}
+@end
+
+@implementation KPInputStream
+- (void)open {
+    _opened = YES;
+}
+
+- (void)close {
+    _opened = NO;
+}
+
+- (NSStreamStatus)streamStatus {
+    return !_opened ? NSStreamStatusNotOpen : _left ? NSStreamStatusOpen : NSStreamStatusAtEnd;
+}
+
+- (NSError *)streamError {
+    return nil;
+}
+
+- (BOOL)hasBytesAvailable {
+    return _left > 0;
+}
+
+- (BOOL)getBuffer:(uint8_t **)buffer length:(NSUInteger *)length {
+    return NO;
+}
+
+- (NSInteger)read:(uint8_t *)buffer maxLength:(NSUInteger)length {
+    size_t n = MIN(MIN(_left, (size_t)length), (size_t)512);
+    memcpy(buffer, _bytes, n);
+    _bytes += n;
+    _left -= n;
+    return (NSInteger)n;
+}
+@end
+
+@interface KPShared : NSObject {
+@public
+    Stream _stream;
+    BOOL _failed;
+}
+@end
+
+@implementation KPShared
+- (void)dealloc {
+    wipe(&_stream, sizeof _stream);
+}
+@end
+
+@interface KPField : NSObject {
+@public
+    uint8_t *_bytes;
+    size_t _size;
+    NSUInteger _length;
+    uint64_t _offset;
+    BOOL _encrypted;
+}
+@end
+
+@implementation KPField
+- (instancetype)initWithBytes:(const void *)bytes size:(size_t)size {
+    if ((self = [super init])) {
+        _bytes = malloc(MAX(size, (size_t)1));
+        if (!_bytes) return nil;
+        if (size) memcpy(_bytes, bytes, size);
+        _size = size;
+        _length = size / sizeof(unichar);
+    }
+    return self;
+}
+
+- (void)dealloc {
+    wipe(_bytes, _size);
+    free(_bytes);
+}
+@end
+
+@interface KPStrings ()
+@property(readonly) NSUInteger count;
+- (BOOL)has:(NSString *)key;
+- (void)setField:(KPField *)field forKey:(NSString *)key;
+@end
+
+@implementation KPStrings {
+    KPShared *_shared;
+    NSMutableDictionary<NSString *, KPField *> *_fields;
+}
+
+- (instancetype)initWithShared:(KPShared *)shared {
+    if ((self = [super init])) {
+        _shared = shared;
+        _fields = keyedDictionary();
+    }
+    return self;
+}
+
+- (BOOL)failed {
+    return _shared->_failed;
+}
+
+- (NSUInteger)count {
+    return _fields.count;
+}
+
+- (BOOL)has:(NSString *)key {
+    return _fields[key] != nil;
+}
+
+- (void)setField:(KPField *)field forKey:(NSString *)key {
+    _fields[key] = field;
+}
+
+- (NSUInteger)lengthOf:(NSString *)key {
+    KPField *field = _fields[key];
+    return field ? field->_length : 0;
+}
+
+- (NSString *)objectForKeyedSubscript:(NSString *)key {
+    KPField *field = _fields[key];
+    if (!field) return nil;
+    NSString *value = nil;
+    if (field->_encrypted) {
+        uint8_t *copy = malloc(MAX(field->_size, (size_t)1));
+        if (copy) {
+            memcpy(copy, field->_bytes, field->_size);
+            Stream stream = _shared->_stream;
+            streamSeek(&stream, field->_offset);
+            streamXor(&stream, copy, field->_size);
+            wipe(&stream, sizeof stream);
+            value = [[NSString alloc] initWithBytes:copy length:field->_size encoding:NSUTF8StringEncoding];
+            wipe(copy, field->_size);
+            free(copy);
+        }
+    } else {
+        value = [[NSString alloc] initWithCharacters:(const unichar *)field->_bytes length:field->_length];
+    }
+    if (value && value.length == field->_length) return value;
+    _shared->_failed = YES;
+    return nil;
+}
+
+- (NSUInteger)countByEnumeratingWithState:(NSFastEnumerationState *)state
+                                  objects:(id __unsafe_unretained[])buffer
+                                    count:(NSUInteger)length {
+    return [_fields countByEnumeratingWithState:state objects:buffer count:length];
+}
+@end
+
 @implementation KPGroup
 @end
 
@@ -19,10 +209,11 @@ static BOOL isTrue(NSString *value) {
 @property(strong) KPEntry *entry;
 @property NSUInteger historyDepth;
 @property(strong) NSMutableString *text;
-@property BOOL protectedValue, binaryNode, capturing, decoding;
-@property(strong) NSMutableData *decoded;
+@property BOOL protectedValue, binaryNode, capturing, decoding, staging;
+@property(strong) NSMutableData *chunk;
 @property(copy) NSDictionary<NSString *, NSString *> *attributes;
-@property(copy) NSString *stringKey, *stringValue, *binaryKey, *binaryRef;
+@property(copy) NSString *stringKey, *binaryKey, *binaryRef;
+@property(strong) KPField *stringField;
 @property BOOL stringProtected;
 @property(strong) NSData *binaryData;
 @property(copy) NSString *recycleBin;
@@ -37,7 +228,10 @@ static BOOL isTrue(NSString *value) {
 @implementation KPParser {
 @public
     Stream *_stream;
+    KPShared *_shared;
+    uint64_t _offset;
     Base64 _base64;
+    Buffer _decoded, _units;
 }
 
 - (instancetype)init {
@@ -46,9 +240,16 @@ static BOOL isTrue(NSString *value) {
         _groupStack = [NSMutableArray array];
         _entries = [NSMutableArray array];
         _pool = keyedDictionary();
+        _chunk = [NSMutableData dataWithCapacity:1024];
         _recycleEnabled = YES;
     }
     return self;
+}
+
+- (void)dealloc {
+    bufferFree(&_decoded);
+    bufferFree(&_units);
+    wipe(&_base64, sizeof _base64);
 }
 
 - (NSString *)ancestor:(NSUInteger)level {
@@ -126,8 +327,8 @@ static BOOL isTrue(NSString *value) {
     self.decoding = self.protectedValue || (self.binaryNode && self.historyDepth == 0);
     BOOL capture = !self.decoding && [captured containsObject:name] && self.historyDepth == 0;
     self.capturing = self.decoding || capture;
-    self.text = capture ? [NSMutableString string] : nil;
-    self.decoded = self.decoding ? [NSMutableData data] : nil;
+    self.staging = capture && [name isEqualToString:@"Value"];
+    self.text = capture && !self.staging ? [NSMutableString string] : nil;
     _base64 = (Base64){0};
 
     if ([name isEqualToString:@"Group"] && inRoot) {
@@ -146,7 +347,7 @@ static BOOL isTrue(NSString *value) {
         }
         KPEntry *entry = [KPEntry new];
         entry.group = self.groupStack.lastObject;
-        entry.strings = keyedDictionary();
+        entry.strings = [[KPStrings alloc] initWithShared:_shared];
         entry.protectedKeys = keyedSet();
         entry.binaryRefs = [NSMutableArray array];
         entry.attachmentNames = [NSMutableArray array];
@@ -156,7 +357,7 @@ static BOOL isTrue(NSString *value) {
         self.historyDepth = self.stack.count;
     } else if ([name isEqualToString:@"String"] && [self inEntry] && [parent isEqualToString:@"Entry"]) {
         self.stringKey = nil;
-        self.stringValue = nil;
+        self.stringField = nil;
         self.stringProtected = NO;
     } else if ([name isEqualToString:@"Binary"] && [self inEntry] && [parent isEqualToString:@"Entry"]) {
         self.binaryKey = nil;
@@ -165,13 +366,37 @@ static BOOL isTrue(NSString *value) {
     }
 }
 
+- (BOOL)decode:(NSString *)string limit:(NSUInteger)limit {
+    for (NSUInteger at = 0; at < string.length; at += 1024) {
+        NSString *part = string.length <= 1024 ? string : [string substringWithRange:NSMakeRange(at, MIN((NSUInteger)1024, string.length - at))];
+        BOOL ok = base64Feed(&_base64, part, self.chunk, limit - MIN(limit, _decoded.n)) &&
+                  bufferAppend(&_decoded, self.chunk.bytes, self.chunk.length, maxPayloadSize);
+        wipe(self.chunk.mutableBytes, self.chunk.length);
+        self.chunk.length = 0;
+        if (!ok) return NO;
+    }
+    return YES;
+}
+
 - (void)parser:(NSXMLParser *)parser foundCharacters:(NSString *)string {
     if (self.failed) return;
     if (self.decoding) {
         NSUInteger limit = self.binaryNode ? maxPayloadSize - self.poolBytes : maxRetainedText;
-        if (!base64Feed(&_base64, string, self.decoded, limit)) {
+        if (![self decode:string limit:limit]) {
             if (_base64.over) [self overflow:parser];
             else [self abort:parser];
+        }
+        return;
+    }
+    if (self.staging) {
+        NSUInteger length = string.length;
+        if (length > maxRetainedText - _units.n / sizeof(unichar)) {
+            [self overflow:parser];
+        } else if (!bufferReserve(&_units, length * sizeof(unichar), maxRetainedText * sizeof(unichar))) {
+            [self abort:parser];
+        } else if (length) {
+            [string getCharacters:(unichar *)(void *)(_units.p + _units.n) range:NSMakeRange(0, length)];
+            _units.n += length * sizeof(unichar);
         }
         return;
     }
@@ -190,16 +415,25 @@ static BOOL isTrue(NSString *value) {
     if (self.failed) return;
     NSString *parent = [self ancestor:1];
     NSString *text = self.text ?: @"";
-    NSMutableData *plain = nil;
+    BOOL isValue = [name isEqualToString:@"Value"] && [parent isEqualToString:@"String"] && [self inEntry] &&
+                   [[self ancestor:2] isEqualToString:@"Entry"];
+    KPField *field = nil;
     if (self.decoding) {
-        plain = self.decoded;
-        self.decoded = nil;
         if (!base64Done(&_base64)) {
-            wipe(plain.mutableBytes, plain.length);
             [self abort:parser];
             return;
         }
-        if (self.protectedValue) streamXor(_stream, plain.mutableBytes, plain.length);
+        if (isValue && (field = [[KPField alloc] initWithBytes:_decoded.p size:_decoded.n])) {
+            field->_encrypted = YES;
+            field->_offset = _offset;
+        }
+        if (self.protectedValue) {
+            streamXor(_stream, _decoded.p, _decoded.n);
+            _offset += _decoded.n;
+        }
+        if (field && !utf16Length(_decoded.p, _decoded.n, &field->_length)) field = nil;
+    } else if (isValue) {
+        field = [[KPField alloc] initWithBytes:_units.p size:_units.n];
     }
 
     if ([parent isEqualToString:@"Meta"] && [[self ancestor:2] isEqualToString:@"KeePassFile"]) {
@@ -213,42 +447,26 @@ static BOOL isTrue(NSString *value) {
         }
     } else if ([name isEqualToString:@"Binary"] && [parent isEqualToString:@"Binaries"] &&
                [[self ancestor:2] isEqualToString:@"Meta"]) {
-        NSData *data = plain;
         NSString *identifier = self.attributes[@"ID"];
-        BOOL ok = data != nil, tooLarge = NO;
-        if (ok && identifier && !self.pool[identifier] && self.pool.count >= maxBinaries) {
-            wipe(plain.mutableBytes, plain.length);
+        if (identifier && !self.pool[identifier] && self.pool.count >= maxBinaries) {
             [self overflow:parser];
             return;
         }
-        if (ok && identifier) {
-            if (data.length && isTrue(self.attributes[@"Compressed"])) {
-                Buffer out = {0};
-                ok = gunzip(data.bytes, data.length, &out, &tooLarge);
-                if (ok && out.n > maxPayloadSize - self.poolBytes) {
-                    tooLarge = YES;
-                    ok = NO;
-                }
-                if (ok) {
-                    self.poolBytes += out.n;
-                    self.pool[identifier] = [NSData dataWithBytes:out.p length:out.n];
-                }
-                bufferFree(&out);
-            } else {
-                ok = data.length <= maxPayloadSize - self.poolBytes;
-                tooLarge = !ok;
-                if (ok) {
-                    self.poolBytes += data.length;
-                    self.pool[identifier] = data;
-                    plain = nil;
-                }
+        if (identifier) {
+            Buffer out = {0};
+            BOOL tooLarge = NO, inflated = _decoded.n && isTrue(self.attributes[@"Compressed"]);
+            BOOL ok = !inflated || gunzip(_decoded.p, _decoded.n, &out, &tooLarge);
+            const Buffer *plain = inflated ? &out : &_decoded;
+            if (ok && plain->n > maxPayloadSize - self.poolBytes) tooLarge = YES;
+            NSData *data = ok && !tooLarge ? wipingData(plain->p, plain->n) : nil;
+            bufferFree(&out);
+            if (!data) {
+                if (tooLarge) [self overflow:parser];
+                else [self abort:parser];
+                return;
             }
-        }
-        if (!ok) {
-            if (plain) wipe(plain.mutableBytes, plain.length);
-            if (tooLarge) self.overLimit = YES;
-            [self abort:parser];
-            return;
+            self.poolBytes += data.length;
+            self.pool[identifier] = data;
         }
     } else if ([name isEqualToString:@"UUID"] || [name isEqualToString:@"Name"]) {
         BOOL isUUID = [name isEqualToString:@"UUID"];
@@ -262,31 +480,29 @@ static BOOL isTrue(NSString *value) {
         }
     } else if ([name isEqualToString:@"Tags"] && [parent isEqualToString:@"Entry"] && [self inEntry]) {
         if ([self keep:text.length parser:parser]) self.entry.tags = text;
+    } else if (isValue) {
+        self.stringField = field;
+        self.stringProtected = self.protectedValue;
+        if (!field) [self abort:parser];
     } else if ([self inEntry] && [parent isEqualToString:@"String"] && [[self ancestor:2] isEqualToString:@"Entry"]) {
         if ([name isEqualToString:@"Key"]) self.stringKey = text;
-        else if ([name isEqualToString:@"Value"]) {
-            self.stringValue = plain ? [[NSString alloc] initWithData:plain encoding:NSUTF8StringEncoding] : text;
-            self.stringProtected = self.protectedValue;
-            if (!self.stringValue) [self abort:parser];
-        }
     } else if ([self inEntry] && [parent isEqualToString:@"Binary"] && [[self ancestor:2] isEqualToString:@"Entry"]) {
         if ([name isEqualToString:@"Key"]) self.binaryKey = text;
         else if ([name isEqualToString:@"Value"]) {
             if (self.attributes[@"Ref"]) self.binaryRef = self.attributes[@"Ref"];
-            else if (!(self.binaryData = plain)) [self abort:parser];
+            else if (!(self.binaryData = self.decoding ? wipingData(_decoded.p, _decoded.n) : nil)) [self abort:parser];
             else if (self.binaryData.length > maxPayloadSize - self.poolBytes) [self overflow:parser];
-            else {
-                self.poolBytes += self.binaryData.length;
-                plain = nil;
-            }
+            else self.poolBytes += self.binaryData.length;
         }
     } else if ([name isEqualToString:@"String"] && [parent isEqualToString:@"Entry"] && [self inEntry]) {
-        if (self.stringKey) {
-            BOOL added = !self.entry.strings[self.stringKey];
+        KPField *value = self.stringField ?: [[KPField alloc] initWithBytes:NULL size:0];
+        if (!value) [self abort:parser];
+        else if (self.stringKey) {
+            BOOL added = ![self.entry.strings has:self.stringKey];
             if (added && (self.entry.strings.count >= maxStringsPerEntry || self.strings >= maxStrings)) [self overflow:parser];
-            else if ([self keep:self.stringKey.length + self.stringValue.length parser:parser]) {
+            else if ([self keep:self.stringKey.length + value->_length parser:parser]) {
                 if (added) self.strings++;
-                self.entry.strings[self.stringKey] = self.stringValue ?: @"";
+                [self.entry.strings setField:value forKey:self.stringKey];
                 if (self.stringProtected) [self.entry.protectedKeys addObject:self.stringKey];
                 else [self.entry.protectedKeys removeObject:self.stringKey];
             }
@@ -308,10 +524,10 @@ static BOOL isTrue(NSString *value) {
         [self.groupStack removeLastObject];
     }
 
-    if (plain) wipe(plain.mutableBytes, plain.length);
+    clear(&_decoded);
+    clear(&_units);
     self.text = nil;
-    self.decoded = nil;
-    self.binaryNode = self.capturing = self.decoding = self.protectedValue = NO;
+    self.binaryNode = self.capturing = self.decoding = self.staging = self.protectedValue = NO;
     [self.stack removeLastObject];
 }
 
@@ -341,22 +557,33 @@ static BOOL isTrue(NSString *value) {
 
 @end
 
+@interface KPDatabase ()
+@property(strong) KPShared *shared;
+@end
+
 @implementation KPDatabase
+- (BOOL)failed {
+    return self.shared->_failed;
+}
 @end
 
 KPDatabase *parseDatabase(const uint8_t *content, size_t length, Stream *stream, NSArray<NSData *> *binaries,
                           size_t binaryBytes, BOOL kdbx4, const uint8_t headerDigest[32], NSString **error) {
-    NSXMLParser *parser = [[NSXMLParser alloc] initWithData:[NSData dataWithBytesNoCopy:(void *)content
-                                                                                 length:length
-                                                                           freeWhenDone:NO]];
+    KPShared *shared = [KPShared new];
+    shared->_stream = *stream;
+    KPInputStream *input = [KPInputStream new];
+    input->_bytes = content;
+    input->_left = length;
+    NSXMLParser *parser = [[NSXMLParser alloc] initWithStream:input];
     parser.shouldResolveExternalEntities = NO;
     parser.shouldProcessNamespaces = NO;
     parser.shouldReportNamespacePrefixes = NO;
     KPParser *delegate = [KPParser new];
     delegate->_stream = stream;
+    delegate->_shared = shared;
     delegate.poolBytes = binaryBytes;
     parser.delegate = delegate;
-    BOOL parsed = [parser parse];
+    BOOL parsed = [parser parse] && !input->_left;
     parser.delegate = nil;
     parser = nil;
     if (!parsed || delegate.failed) {
@@ -421,6 +648,7 @@ KPDatabase *parseDatabase(const uint8_t *content, size_t length, Stream *stream,
         return x < y ? NSOrderedAscending : x > y ? NSOrderedDescending : NSOrderedSame;
     }];
     KPDatabase *db = [KPDatabase new];
+    db.shared = shared;
     db.entries = entries;
     db.searchOrder = order;
     db.byUUID = byUUID;
