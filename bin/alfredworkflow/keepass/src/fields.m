@@ -68,7 +68,7 @@ NSString *secretValue(KPDatabase *db, KPEntry *e, NSString *field, BOOL *secret,
     if ([field isEqualToString:@"totp"] || [field isEqualToString:@"totp-password"]) {
         *secret = YES;
         NSString *code = totpCode(s, time(NULL));
-        if (!code) {
+        if (!code || db.failed) {
             fail(error, db.failed ? msgCorrupt : @"This entry has no valid TOTP.");
             return nil;
         }

@@ -124,20 +124,22 @@ static BOOL keePassTotp(KPStrings *strings, TotpSettings *t) {
         setAlgorithm(t, name);
     }
     t->key = keePassSecret(strings);
-    return t->key.length > 0;
+    return !strings.failed && t->key.length > 0;
 }
 
 static BOOL totpSettings(KPStrings *strings, TotpSettings *t) {
     NSString *raw = strings[@"TOTP Settings"], *key = strings[@"TOTP Seed"];
+    NSString *otp = raw ? nil : strings[@"otp"];
     *t = (TotpSettings){.digits = 6, .period = 30};
     setAlgorithm(t, @"SHA1");
+    if (strings.failed) return NO;
     BOOL keePass = NO;
     for (NSString *name in keePassSecretKeys()) keePass = keePass || [strings lengthOf:name];
-    if (!raw && !strings[@"otp"] && keePass) return keePassTotp(strings, t);
+    if (!raw && !otp && keePass) return keePassTotp(strings, t);
     NSString *secret = key ?: @"";
     NSDictionary *items = nil;
     if (!raw) {
-        raw = strings[@"otp"];
+        raw = otp;
         key = nil;
         secret = @"";
         if (!raw) return NO;
