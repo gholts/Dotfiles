@@ -394,14 +394,15 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
         BOOL ok = stable(in) && (absent || (privateFile(old, &st, 0600) && readAt(old, magic, sizeof magic, 0) &&
                                             !memcmp(magic, indexMagic, sizeof magic)));
         int fd = ok ? openat(in->slot, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
-        if (fd >= 0) {
-            ok = !fstat(fd, &made) && writeAll(fd, b.p, b.n) && !fsync(fd);
-            ok = !close(fd) && ok && replaceable(in, in->slot, name, &made) && (absent || replaceable(in, in->slot, "index", &st)) &&
+        if (fd >= 0 && !fstat(fd, &made)) {
+            ok = writeAll(fd, b.p, b.n) && !fsync(fd) && replaceable(in, in->slot, name, &made) &&
+                 (absent || replaceable(in, in->slot, "index", &st)) &&
                  !renameatx_np(in->slot, name, in->slot, "index", absent ? RENAME_EXCL : RENAME_SWAP);
             BOOL swapped = ok && !absent && isFile(in->slot, name, &st);
             if (ok && !absent && !swapped) renameatx_np(in->slot, name, in->slot, "index", RENAME_SWAP);
-            if (swapped || replaceable(in, in->slot, name, &made)) unlinkat(in->slot, name, 0);
+            if (isFile(in->slot, name, swapped ? &st : &made)) unlinkat(in->slot, name, 0);
         }
+        if (fd >= 0) close(fd);
         if (old >= 0) close(old);
         flock(in->root, LOCK_UN);
     }
