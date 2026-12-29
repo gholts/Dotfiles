@@ -1,5 +1,7 @@
 @import AppKit;
 #include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include <time.h>
@@ -13,18 +15,36 @@
 
 static BOOL sameFile(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
 
-static BOOL safeUnlink(int dir, const char *name, const struct stat *made) {
+static BOOL isCreatedFile(int dir, const char *name, const struct stat *made) {
+    struct stat st;
+    return !fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
+           st.st_nlink == 1 && sameFile(&st, made);
+}
+
+static void safeUnlink(int dir, const char *name, const struct stat *made) {
+    sigset_t block, saved;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGHUP);
+    sigprocmask(SIG_BLOCK, &block, &saved);
     struct stat current, st, lst;
-    if (fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) || !S_ISREG(current.st_mode) || current.st_uid != getuid() ||
-        current.st_nlink != 1 || !sameFile(&current, made))
-        return NO;
+    BOOL ok = !fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) && S_ISREG(current.st_mode) && current.st_uid == getuid() &&
+              current.st_nlink == 1 && sameFile(&current, made);
     for (NSString *key in @[@"database_path", @"keyfile_path"]) {
+        if (!ok) break;
         NSString *path = configPath(key);
         if (!path.length || stat(path.fileSystemRepresentation, &st) || lstat(path.fileSystemRepresentation, &lst) ||
             sameFile(&current, &st) || sameFile(&current, &lst))
-            return NO;
+            ok = NO;
     }
-    return !unlinkat(dir, name, 0);
+    char fresh[NAME_MAX + 1];
+    int n = ok ? snprintf(fresh, sizeof fresh, "%s.%s", name, NSUUID.UUID.UUIDString.UTF8String) : -1;
+    if (ok && n > 0 && (size_t)n < sizeof fresh && !renameatx_np(dir, name, dir, fresh, RENAME_EXCL)) {
+        if (isCreatedFile(dir, fresh, made)) unlinkat(dir, fresh, 0);
+        else renameatx_np(dir, fresh, dir, name, RENAME_EXCL);
+    }
+    sigprocmask(SIG_SETMASK, &saved, NULL);
 }
 
 static BOOL writeAll(int fd, const uint8_t *p, size_t left) {
@@ -83,9 +103,14 @@ int saveAttachment(NSString *uuid, NSString *identifier) {
     int length = snprintf(quarantine, sizeof quarantine, "0081;%08lx;KeePass;", (unsigned long)time(NULL));
     BOOL ok = haveMade && length > 0 && !fsetxattr(fd, "com.apple.quarantine", quarantine, (size_t)length, 0, 0) &&
               writeAll(fd, data.bytes, data.length);
-    ok = !close(fd) && ok;
     if (!ok) {
         if (haveMade) safeUnlink(dir, chosen.fileSystemRepresentation, &made);
+        close(fd);
+        close(dir);
+        say(@"The attachment couldn't be saved to Downloads.");
+        return 0;
+    }
+    if (close(fd)) {
         close(dir);
         say(@"The attachment couldn't be saved to Downloads.");
         return 0;
