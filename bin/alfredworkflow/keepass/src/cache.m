@@ -156,7 +156,7 @@ NSDictionary *indexEntry(KPEntry *e) {
     NSMutableArray *attachments = [NSMutableArray array];
     for (NSString *name in e.attachmentNames) {
         if (attachments.count >= 256) break;
-        [attachments addObject:@{@"name": clip(name, 256), @"id": fieldID(name)}];
+        [attachments addObject:@{@"name": safeFilename(name), @"id": fieldID(name)}];
     }
     NSMutableArray<KPGroup *> *chain = [NSMutableArray array];
     for (KPGroup *g = e.group; g && !g.path && chain.count <= maxXMLDepth; g = g.parent) [chain addObject:g];

@@ -1,40 +1,30 @@
 @import AppKit;
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "attachment.h"
 #include "cache.h"
+#include "config.h"
 #include "display.h"
 #include "fields.h"
 
-static NSString *safeFilename(NSString *name) {
-    static NSCharacterSet *bad;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSMutableCharacterSet *set = [NSCharacterSet.controlCharacterSet mutableCopy];
-        [set addCharactersInString:@"\u2028\u2029/:\\"];
-        bad = set;
-    });
-    if (name.length > 4096) name = [name substringToIndex:4096];
-    NSMutableString *clean = [NSMutableString string];
-    NSUInteger bytes = 0, at = 0, length = name.length;
-    while (at < length) {
-        NSRange r = [name rangeOfComposedCharacterSequenceAtIndex:at];
-        at = NSMaxRange(r);
-        NSString *ch = r.length > 32 ? @"_" : [name substringWithRange:r];
-        NSUInteger size = [ch.decomposedStringWithCanonicalMapping lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
-        if (!size || [ch rangeOfCharacterFromSet:bad].location != NSNotFound) {
-            ch = @"_";
-            size = 1;
-        }
-        if (bytes + size > 200) break;
-        bytes += size;
-        [clean appendString:ch];
+static BOOL sameFile(const struct stat *a, const struct stat *b) { return a->st_dev == b->st_dev && a->st_ino == b->st_ino; }
+
+static BOOL safeUnlink(int dir, const char *name, const struct stat *made) {
+    struct stat current, st, lst;
+    if (fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) || !S_ISREG(current.st_mode) || current.st_uid != getuid() ||
+        current.st_nlink != 1 || !sameFile(&current, made))
+        return NO;
+    for (NSString *key in @[@"database_path", @"keyfile_path"]) {
+        NSString *path = configPath(key);
+        if (!path.length || stat(path.fileSystemRepresentation, &st) || lstat(path.fileSystemRepresentation, &lst) ||
+            sameFile(&current, &st) || sameFile(&current, &lst))
+            return NO;
     }
-    NSString *result = [clean stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@". \t"]];
-    return result.length ? result : @"Attachment";
+    return !unlinkat(dir, name, 0);
 }
 
 static BOOL writeAll(int fd, const uint8_t *p, size_t left) {
@@ -63,8 +53,10 @@ int saveAttachment(NSString *uuid, NSString *identifier) {
         return 0;
     }
     NSString *downloads = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject;
-    int dir = open(downloads.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0) {
+    struct stat dirStat;
+    int dir = downloads.length ? open(downloads.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    if (dir < 0 || fstat(dir, &dirStat) || !S_ISDIR(dirStat.st_mode) || dirStat.st_uid != getuid()) {
+        if (dir >= 0) close(dir);
         say(@"The Downloads folder can't be opened.");
         return 0;
     }
@@ -85,13 +77,15 @@ int saveAttachment(NSString *uuid, NSString *identifier) {
         say(@"The attachment couldn't be saved to Downloads.");
         return 0;
     }
+    struct stat made;
+    BOOL haveMade = !fstat(fd, &made);
     char quarantine[96];
     int length = snprintf(quarantine, sizeof quarantine, "0081;%08lx;KeePass;", (unsigned long)time(NULL));
-    BOOL ok = length > 0 && !fsetxattr(fd, "com.apple.quarantine", quarantine, (size_t)length, 0, 0) &&
+    BOOL ok = haveMade && length > 0 && !fsetxattr(fd, "com.apple.quarantine", quarantine, (size_t)length, 0, 0) &&
               writeAll(fd, data.bytes, data.length);
     ok = !close(fd) && ok;
     if (!ok) {
-        unlinkat(dir, chosen.fileSystemRepresentation, 0);
+        if (haveMade) safeUnlink(dir, chosen.fileSystemRepresentation, &made);
         close(dir);
         say(@"The attachment couldn't be saved to Downloads.");
         return 0;
