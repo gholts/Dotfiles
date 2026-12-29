@@ -54,7 +54,7 @@ int saveAttachment(NSString *uuid, NSString *identifier) {
     }
     NSString *downloads = NSSearchPathForDirectoriesInDomains(NSDownloadsDirectory, NSUserDomainMask, YES).firstObject;
     struct stat dirStat;
-    int dir = downloads.length ? open(downloads.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    int dir = downloads.length ? open(downloads.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
     if (dir < 0 || fstat(dir, &dirStat) || !S_ISDIR(dirStat.st_mode) || dirStat.st_uid != getuid()) {
         if (dir >= 0) close(dir);
         say(@"The Downloads folder can't be opened.");
