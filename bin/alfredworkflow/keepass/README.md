@@ -14,12 +14,12 @@ Search a KeePass database that is unlocked by a key file, and copy from it. KDBX
 | `Command-Option-Return` | Copy notes |
 | `Control-Return` | Show the entry |
 
-The entry view lists the username, password, URL, TOTP, TOTP plus password, notes, custom fields and attachments.
+The entry view lists the username, password, URL, notes, custom fields, attachments, TOTP and TOTP plus password.
 
 | Key | Action |
 | --- | --- |
 | `Return`, `Command-C` | Copy the field, or save the attachment to Downloads |
-| `Space` | Show or hide a protected value, or open the full notes |
+| `Space` | Show or hide a protected value, or open the notes sheet (up to 65,536 characters) |
 | `Escape` | Back to the results |
 
 ## Configuration
@@ -35,9 +35,9 @@ The database must be protected by a key file alone. Databases that KeePass 2 sav
 
 ## Behaviour
 
-Search uses an encrypted, authenticated index at `search-v5/index` in Alfred's workflow cache folder, keyed from the key file and the database's outer header, so typing doesn't unlock the database. The index holds only unprotected titles, usernames, URL hosts (plus whether a URL exists), group names, tags, custom field names and sanitized attachment names—never full URLs, passwords, notes, field values, TOTP data or attachments. It is rebuilt when the database or key file changes. Recognised legacy plaintext cache files (`index.json` and `.index.<UUID>`) are removed on first safe use; unrecognised files are left untouched. Search runs uncached when `alfred_workflow_cache` isn't set, the cache folder is unsafe, or the database or key file lives inside the cache folder. Interrupted writes or inputs modified mid-run can leave encrypted `.tmp.*` files in `search-v5`, which can be removed safely.
+Search uses an encrypted, authenticated index at `search-v5/index` in Alfred's workflow cache folder, keyed from the key file and the database's outer header, so typing doesn't unlock the database. The index holds entry UUIDs, unprotected titles, usernames and URL hosts, has-password, has-notes and has-URL flags, which of title, username and URL are hidden, group names, tags, custom field names with their SHA-256 hashes, and sanitized attachment names with SHA-256 hashes of the original attachment names—never full URLs, passwords, notes, field values, TOTP data or attachments. It is rebuilt when the database or key file changes. Recognised legacy plaintext cache files (`index.json` and `.index.<UUID>`) are removed on first safe use; unrecognised files are left untouched. Search runs uncached when `alfred_workflow_cache` isn't set, the cache folder is unsafe, or the database or key file lives inside the cache folder. Interrupted writes or inputs modified mid-run can leave encrypted `.tmp.*` files in `search-v5`, which can be removed safely.
 
-Every word typed must start a word of the title, username, group, URL host or tags. Results omit Alfred item UIDs so Alfred doesn't learn or reorder entries. Entries in the recycle bin aren't listed. Protected titles, usernames and URLs, and those containing a field reference, aren't indexed and show as dots. Notes stay masked in the entry view until opened with Space; unprotected custom fields, the full URL and valid TOTP rows load only for the selected entry. Long single-line previews and the notes view are shortened; copying uses the full value. Protected values must be valid UTF-8; databases containing invalid UTF-8 in protected values are rejected as damaged.
+Every word typed must start a word of the title, username, group, URL host or tags. Results carry no `uid`, so Alfred has nothing to learn from. Entries in the recycle bin aren't listed. Protected titles, usernames and URLs, and those containing a field reference, aren't indexed and show as dots. Notes stay masked in the entry view until opened with Space; unprotected custom fields, the full URL and valid TOTP rows load only for the selected entry. Long single-line previews (up to 16,384 characters) and the notes sheet (up to 65,536 characters) are shortened; copying uses the full value. Protected string values of current entries must be valid UTF-8; databases containing invalid UTF-8 in those values are rejected as damaged.
 
 Copies stay on this Mac and are marked concealed and transient so clipboard managers skip them. Passwords, TOTP codes, notes, all custom fields, protected values and values containing a field reference are cleared from the clipboard after the configured delay unless something else was copied since or the delay is 0. If the clear helper can't be started, the clipboard is cleared immediately if still unchanged and copying reports an error. Unprotected usernames and URLs aren't cleared.
 
