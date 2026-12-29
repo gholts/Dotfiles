@@ -56,11 +56,11 @@
             "root": {
               "id": "cell",
               "type": "view",
-              "layout": "stack",
+              "layout": "border",
               "cornerradius": 8,
               "components": [
-                { "id": "label", "type": "label", "font": { "size": 13 }, "constraints": { "position": "left", "size": { "width": 128 }, "insets": { "left": 12 } } },
-                { "id": "value", "type": "label", "linebreak": "truncatemiddle", "constraints": { "position": "left", "stretch": "horizontal", "insets": { "left": 148, "right": 12 } } }
+                { "id": "label", "type": "label", "font": { "size": 13 }, "linebreak": "truncatemiddle", "constraints": { "region": "left", "position": "left", "size": { "width": 160 }, "insets": { "left": 12 } } },
+                { "id": "value", "type": "label", "linebreak": "truncatemiddle", "constraints": { "region": "centre", "position": "left", "stretch": "horizontal", "insets": { "left": 8, "right": 12 } } }
               ]
             }
           },
