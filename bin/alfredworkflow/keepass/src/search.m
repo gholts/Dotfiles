@@ -61,9 +61,8 @@ int list(NSString *queryText) {
                 return @{@"subtitle": label, @"valid": @(valid), @"variables": @{@"action": action, @"field": field}};
             };
         [items addObject:@{
-            @"uid": e[@"uuid"],
-            @"title": displayed(displayTitle(e)),
-            @"subtitle": displayed([subtitle componentsJoinedByString:@" · "]),
+            @"title": displayedLine(displayTitle(e)),
+            @"subtitle": displayedLine([subtitle componentsJoinedByString:@" · "]),
             @"arg": e[@"uuid"],
             @"icon": @{@"path": @"icon.png"},
             @"valid": @([e[@"password"] boolValue]),

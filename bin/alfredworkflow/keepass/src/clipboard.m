@@ -84,15 +84,42 @@ int clearLater(NSString *countText, NSString *delayText) {
     return 0;
 }
 
-static NSString *copyToPasteboard(NSString *value, BOOL secret) {
-    NSPasteboardItem *item = [NSPasteboardItem new];
-    [item setString:value forType:NSPasteboardTypeString];
-    [item setData:NSData.data forType:@"org.nspasteboard.ConcealedType"];
-    [item setData:NSData.data forType:@"org.nspasteboard.TransientType"];
+static NSString *copyToPasteboard(NSString *value, BOOL clear) {
+    NSUInteger length = [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *utf8 = length ? [NSMutableData dataWithLength:length] : nil;
+    NSUInteger used = 0;
+    BOOL encoded = !value.length ? !length
+                                 : (utf8 && [value getBytes:utf8.mutableBytes
+                                                  maxLength:length
+                                                 usedLength:&used
+                                                   encoding:NSUTF8StringEncoding
+                                                    options:0
+                                                      range:NSMakeRange(0, value.length)
+                                             remainingRange:NULL] &&
+                                    used == length);
+    if (!encoded) {
+        if (utf8) wipe(utf8.mutableBytes, utf8.length);
+        return @"The value couldn't be copied.";
+    }
     NSPasteboard *pasteboard = NSPasteboard.generalPasteboard;
-    NSInteger changeCount = [pasteboard prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
-    if (![pasteboard writeObjects:@[item]]) return @"The value couldn't be copied.";
-    if (secret && !scheduleClear(changeCount)) return @"Copied, but the clipboard couldn't be scheduled to clear.";
+    BOOL copied = NO;
+    NSInteger changeCount = 0;
+    @autoreleasepool {
+        NSPasteboardItem *item = [NSPasteboardItem new];
+        BOOL prepared = [item setData:utf8 ?: NSData.data forType:NSPasteboardTypeString] &&
+                        [item setData:NSData.data forType:@"org.nspasteboard.ConcealedType"] &&
+                        [item setData:NSData.data forType:@"org.nspasteboard.TransientType"];
+        if (prepared) {
+            changeCount = [pasteboard prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+            copied = [pasteboard writeObjects:@[item]];
+        }
+    }
+    if (utf8) wipe(utf8.mutableBytes, utf8.length);
+    if (!copied) return @"The value couldn't be copied.";
+    if (clear && !scheduleClear(changeCount)) {
+        if (pasteboard.changeCount == changeCount) [pasteboard clearContents];
+        return @"The value couldn't be copied.";
+    }
     return nil;
 }
 
@@ -115,7 +142,8 @@ int copyField(NSString *uuid, NSString *field) {
         say(emptyMessage(field));
         return 0;
     }
-    NSString *failure = copyToPasteboard(value, secret);
+    BOOL clear = secret || [field isEqualToString:@"notes"] || [field hasPrefix:@"attribute:"];
+    NSString *failure = copyToPasteboard(value, clear);
     if (failure) say(failure);
     return 0;
 }

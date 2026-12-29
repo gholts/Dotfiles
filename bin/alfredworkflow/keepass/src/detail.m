@@ -4,6 +4,7 @@
 #include "detail.h"
 #include "display.h"
 #include "fields.h"
+#include "refs.h"
 #include "totp.h"
 
 static NSDictionary *row(NSString *field, NSString *label, NSString *value, NSString *action, BOOL secret, BOOL shown) {
@@ -13,10 +14,15 @@ static NSDictionary *row(NSString *field, NSString *label, NSString *value, NSSt
         @"action": action,
         @"secret": secret ? @"1" : @"0",
         @"shown": shown ? @"1" : @"0",
-        @"label.text": displayed(label),
-        @"value.text": displayed(value),
+        @"label.text": displayedLine(label),
+        @"value.text": displayedLine(value),
         @"value.font": shown && secret ? @{@"monospaced": @YES, @"size": @15} : @{@"size": @15},
     };
+}
+
+static NSDictionary *fieldsConstraints(NSUInteger count) {
+    NSUInteger shown = MIN(count, (NSUInteger)9);
+    return @{@"region": @"centre", @"size": @{@"height": @(MAX(shown, (NSUInteger)1) * 40 + 8)}};
 }
 
 static NSString *oneLine(NSString *text) {
@@ -38,8 +44,9 @@ static NSMutableArray *rows(NSDictionary *e, NSDictionary<NSString *, NSString *
         else if (value.length) [rows addObject:row(f[0], f[1], value, @"copy", NO, NO)];
     }
     if ([e[@"hasUrl"] boolValue]) {
-        NSString *value = values ? values[@"url"] : e[@"host"];
-        [rows addObject:row(@"url", @"URL", value.length ? value : mask, @"copy", values ? !value : isHidden(e, @"url"), NO)];
+        BOOL secret = values ? !values[@"url"] : isHidden(e, @"url");
+        NSString *value = secret ? mask : values ? values[@"url"] : [e[@"host"] length] ? e[@"host"] : mask;
+        [rows addObject:row(@"url", @"URL", value, @"copy", secret, NO)];
     }
     if ([e[@"notes"] boolValue]) [rows addObject:row(@"notes", @"Notes", mask, @"copy", YES, NO)];
     for (NSDictionary *a in e[@"attributes"]) {
@@ -63,17 +70,13 @@ int view(NSString *uuid) {
         return 0;
     }
     NSArray *data = rows(e, nil);
-    NSUInteger shown = MIN(data.count, (NSUInteger)9);
     print(@{
         @"update": @{
             @"relayout": @YES,
             @"ids": @{
-                @"title": @{@"text": displayed(displayTitle(e))},
-                @"group": @{@"text": displayed([e[@"group"] componentsJoinedByString:@" / "])},
-                @"fields": @{@"data": @{@"src": data}, @"constraints": @{
-                    @"region": @"centre",
-                    @"size": @{@"height": @(MAX(shown, (NSUInteger)1) * 40 + 8)},
-                }},
+                @"title": @{@"text": displayedLine(displayTitle(e))},
+                @"group": @{@"text": displayedLine([e[@"group"] componentsJoinedByString:@" / "])},
+                @"fields": @{@"data": @{@"src": data}, @"constraints": fieldsConstraints(data.count)},
             },
         },
     });
@@ -93,7 +96,9 @@ int load(NSString *uuid) {
     for (NSString *name in customKeys(e)) keys[[@"attribute:" stringByAppendingString:fieldID(name)]] = name;
     for (NSString *field in keys) {
         NSString *key = keys[field];
-        if (!isSecretKey(e, key)) values[field] = oneLine(clip(e.strings[key] ?: @"", 1u << 16));
+        if ([e.protectedKeys containsObject:key] || [key hasPrefix:@"HmacOtp-"] || [key hasPrefix:@"TimeOtp-Secret"]) continue;
+        NSString *value = e.strings[key] ?: @"";
+        if (!hasReference(value)) values[field] = oneLine(clip(value, 16384));
     }
     NSMutableArray *data = rows(indexEntry(e), values);
     if (hasTotp(e.strings)) {
@@ -104,7 +109,12 @@ int load(NSString *uuid) {
         print(uiError(msgCorrupt));
         return 0;
     }
-    print(@{@"update": @{@"ids": @{@"fields": @{@"data": @{@"src": data}}}}});
+    print(@{
+        @"update": @{
+            @"relayout": @YES,
+            @"ids": @{@"fields": @{@"data": @{@"src": data}, @"constraints": fieldsConstraints(data.count)}},
+        },
+    });
     return 0;
 }
 
@@ -131,7 +141,7 @@ int reveal(NSString *uuid, NSString *field, NSString *shown) {
             @"padding": @16,
             @"components": @[@{
                 @"type": @"label",
-                @"text": displayed(value),
+                @"text": displayed(clip(value, 65536)),
                 @"linebreak": @"wordwrap",
                 @"font": @{@"size": @14},
                 @"constraints": @{@"size": @{@"width": @520}},
@@ -145,6 +155,6 @@ int reveal(NSString *uuid, NSString *field, NSString *shown) {
     }
     BOOL show = ![shown isEqualToString:@"1"];
     print(@{@"update": @{@"ids": @{@"fields": @{@"data": @{@"modify": @{@"replace": @{@"srcmap": @{
-        field: row(field, labelFor(e, field), show ? oneLine(value) : mask, @"copy", YES, show)}}}}}}}});
+        field: row(field, labelFor(e, field), show ? oneLine(clip(value, 16384)) : mask, @"copy", YES, show)}}}}}}}});
     return 0;
 }

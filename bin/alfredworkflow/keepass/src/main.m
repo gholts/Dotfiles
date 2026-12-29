@@ -1,4 +1,5 @@
 @import Foundation;
+#include <stdio.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 
@@ -12,6 +13,7 @@ int main(int argc, const char *argv[]) {
         struct rlimit none = {0, 0};
         setrlimit(RLIMIT_CORE, &none);
         umask(077);
+        setvbuf(stdout, NULL, _IONBF, 0);
         NSString *command = argc > 1 ? @(argv[1]) : @"list";
         NSString *uuid = argc > 2 ? [@(argv[2]) lowercaseString] : @"";
         NSString *field = argc > 3 ? @(argv[3]) : @"";
