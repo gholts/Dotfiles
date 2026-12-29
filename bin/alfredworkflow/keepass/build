@@ -7,7 +7,8 @@ work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/keepass.XXXXXX")
 trap '/bin/rm -rf -- "$work"' EXIT
 
 /bin/mkdir "$work/bin" "$work/tmp" "$work/stage" "$work/stage/keepass.alfredui"
-TMPDIR=$work/tmp /usr/bin/clang -fobjc-arc -fmodules -O2 -Wall -Wextra -Wno-unused-parameter -Werror \
+TMPDIR=$work/tmp /usr/bin/clang -fobjc-arc -fmodules -O2 -fstack-protector-strong -ftrivial-auto-var-init=zero \
+  -Wall -Wextra -Wno-unused-parameter -Werror \
   -arch arm64 -arch x86_64 -mmacosx-version-min=12.0 "$workflow_dir"/src/*.m -o "$work/bin/keepass"
 /usr/bin/codesign --force --sign - --options runtime --identifier com.gholts.keepass "$work/bin/keepass" 2>/dev/null
 /usr/bin/codesign --verify --strict "$work/bin/keepass"
