@@ -25,6 +25,7 @@ static const size_t indexOverhead = 85;
     NSString *paths[2];
     uint8_t key[32], header[32];
     BOOL hasHeader, stale;
+    sigset_t signals;
 }
 @end
 
@@ -126,7 +127,23 @@ static void openCache(KPInputs *in) {
     else if (slot >= 0) close(slot);
 }
 
-static BOOL lockCache(KPInputs *in) { return in->root >= 0 && !flock(in->root, LOCK_EX | LOCK_NB); }
+static BOOL lockCache(KPInputs *in) {
+    if (in->root < 0) return NO;
+    sigset_t block;
+    sigemptyset(&block);
+    sigaddset(&block, SIGTERM);
+    sigaddset(&block, SIGINT);
+    sigaddset(&block, SIGHUP);
+    sigprocmask(SIG_BLOCK, &block, &in->signals);
+    if (!flock(in->root, LOCK_EX | LOCK_NB)) return YES;
+    sigprocmask(SIG_SETMASK, &in->signals, NULL);
+    return NO;
+}
+
+static void unlockCache(KPInputs *in) {
+    flock(in->root, LOCK_UN);
+    sigprocmask(SIG_SETMASK, &in->signals, NULL);
+}
 
 static BOOL replaceable(KPInputs *in, int dir, const char *name, const struct stat *seen) {
     struct stat st;
@@ -149,7 +166,7 @@ static void removeFile(KPInputs *in, int dir, const char *name, const struct sta
         if (isFile(dir, moved, seen)) unlinkat(dir, moved, 0);
         else renameatx_np(dir, moved, dir, name, RENAME_EXCL);
     }
-    flock(in->root, LOCK_UN);
+    unlockCache(in);
 }
 
 static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key] > 0; }
@@ -380,12 +397,6 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
     indexCrypt(in, &b, b.n - 84, YES);
     char name[48];
     freshName(name, ".tmp.");
-    sigset_t block, previous;
-    sigemptyset(&block);
-    sigaddset(&block, SIGTERM);
-    sigaddset(&block, SIGINT);
-    sigaddset(&block, SIGHUP);
-    sigprocmask(SIG_BLOCK, &block, &previous);
     if (lockCache(in)) {
         struct stat made, st;
         uint8_t magic[sizeof indexMagic];
@@ -404,9 +415,8 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
         }
         if (fd >= 0) close(fd);
         if (old >= 0) close(old);
-        flock(in->root, LOCK_UN);
+        unlockCache(in);
     }
-    sigprocmask(SIG_SETMASK, &previous, NULL);
     bufferFree(&b);
     return YES;
 }
