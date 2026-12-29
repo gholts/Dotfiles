@@ -181,7 +181,7 @@ static BOOL keyFileRoot(const uint8_t *p, size_t n) {
     BOOL little = width == 4 ? p[0] != 0 : n >= 2 && (p[1] == 0 || p[0] == 0xFF);
     size_t m = MIN(n, (size_t)65536), i = 0;
     if (width > 1) {
-        if (!bufferReserve(&b, m / width + 1, m)) return NO;
+        if (!bufferReserve(&b, m / width + 1, m)) return YES;
         for (size_t k = 0; k + width <= m; k += width) {
             uint32_t unit = 0;
             for (size_t j = 0; j < width; j++) unit |= (uint32_t)p[little ? k + j : k + width - 1 - j] << (8 * j);
@@ -235,7 +235,10 @@ static NSData *xmlKeyFile(const uint8_t *p, size_t n, NSString **error, BOOL *is
     Buffer blank = {0}, compact = {0}, raw = {0};
     NSData *key = nil;
     do {
-        if (!bufferAppend(&blank, p, n, maxXMLKeyFileSize)) break;
+        if (!bufferAppend(&blank, p, n, maxXMLKeyFileSize)) {
+            fail(error, @"The key file can't be read.");
+            break;
+        }
         memset(blank.p + start, ' ', end - start);
         NSXMLParser *parser = [[NSXMLParser alloc] initWithData:[NSData dataWithBytesNoCopy:blank.p
                                                                                      length:blank.n
@@ -257,8 +260,10 @@ static NSData *xmlKeyFile(const uint8_t *p, size_t n, NSString **error, BOOL *is
         }
         if (!count) break;
         if (!bufferReserve(&compact, end - start + 1, maxXMLKeyFileSize) ||
-            !bufferReserve(&raw, end - start + 1, maxXMLKeyFileSize))
+            !bufferReserve(&raw, end - start + 1, maxXMLKeyFileSize)) {
+            fail(error, @"The key file can't be read.");
             break;
+        }
         compact.n = compactKeyData(p + start, end - start, compact.p);
         BOOL decoded = NO;
         if ([version hasPrefix:@"1.0"]) {

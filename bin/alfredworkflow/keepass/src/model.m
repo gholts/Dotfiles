@@ -158,6 +158,10 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
     return _shared->_failed;
 }
 
+- (void)setFailed:(BOOL)failed {
+    _shared->_failed = failed;
+}
+
 - (NSUInteger)count {
     return _fields.count;
 }
@@ -393,7 +397,7 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
 - (BOOL)decode:(NSString *)string limit:(NSUInteger)limit {
     for (NSUInteger at = 0; at < string.length; at += 1024) {
         NSString *part = string.length <= 1024 ? string : [string substringWithRange:NSMakeRange(at, MIN((NSUInteger)1024, string.length - at))];
-        BOOL ok = base64Feed(&_base64, part, self.chunk, limit - MIN(limit, _decoded.n)) &&
+        BOOL ok = self.chunk && base64Feed(&_base64, part, self.chunk, limit - MIN(limit, _decoded.n)) &&
                   bufferAppend(&_decoded, self.chunk.bytes, self.chunk.length, maxPayloadSize);
         wipe(self.chunk.mutableBytes, self.chunk.length);
         self.chunk.length = 0;

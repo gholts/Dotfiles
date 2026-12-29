@@ -94,7 +94,9 @@ static BOOL insideCache(KPInputs *in, const struct stat *root) {
         NSString *path = in->paths[i];
         if (!realpath(path.fileSystemRepresentation, resolved)) return YES;
         if (!path.isAbsolutePath) path = [NSFileManager.defaultManager.currentDirectoryPath stringByAppendingPathComponent:path];
-        for (NSString *dir in @[path, [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)]]) {
+        NSString *real = [NSFileManager.defaultManager stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
+        if (!path || !real) return YES;
+        for (NSString *dir in @[path, real]) {
             NSString *parent = dir;
             do {
                 struct stat st;

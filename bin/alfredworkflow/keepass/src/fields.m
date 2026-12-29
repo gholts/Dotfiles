@@ -1,3 +1,4 @@
+@import CommonCrypto;
 @import Foundation;
 #include <time.h>
 
@@ -22,9 +23,20 @@ BOOL isSecretKey(KPEntry *e, NSString *key) {
 }
 
 NSString *fieldID(NSString *name) {
-    NSData *bytes = [name dataUsingEncoding:NSUTF8StringEncoding] ?: NSData.data;
-    uint8_t digest[32];
-    sha256(bytes.bytes, bytes.length, digest);
+    uint8_t bytes[1024], digest[32];
+    NSRange left = NSMakeRange(0, name.length);
+    NSUInteger used = 0;
+    CC_SHA256_CTX sha;
+    CC_SHA256_Init(&sha);
+    while (left.length && [name getBytes:bytes
+                               maxLength:sizeof bytes
+                              usedLength:&used
+                                encoding:NSUTF8StringEncoding
+                                 options:0
+                                   range:left
+                          remainingRange:&left] && used)
+        CC_SHA256_Update(&sha, bytes, (CC_LONG)used);
+    CC_SHA256_Final(digest, &sha);
     return hex(digest, 32);
 }
 

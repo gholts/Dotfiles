@@ -105,16 +105,15 @@ static CFHashCode keyedHash(const void *value) {
     if (CFGetTypeID(value) != CFStringGetTypeID()) return CFHash(value);
     CFStringRef string = value;
     CFIndex length = CFStringGetLength(string);
-    const UniChar *direct = CFStringGetCharactersPtr(string);
-    if (direct) return (CFHashCode)sipHash(key, (const uint8_t *)direct, (size_t)length * sizeof(UniChar));
-    UniChar small[256];
-    UniChar *chars = length <= 256 ? small : malloc((size_t)length * sizeof(UniChar));
-    if (!chars) return (CFHashCode)length;
-    CFStringGetCharacters(string, CFRangeMake(0, length), chars);
-    CFHashCode h = (CFHashCode)sipHash(key, (const uint8_t *)chars, (size_t)length * sizeof(UniChar));
-    wipe(chars, (size_t)length * sizeof(UniChar));
-    if (chars != small) free(chars);
-    return h;
+    UniChar chars[256];
+    uint64_t h = 0;
+    for (CFIndex at = 0; at < length; at += 256) {
+        CFIndex n = MIN(length - at, (CFIndex)256);
+        CFStringGetCharacters(string, CFRangeMake(at, n), chars);
+        h = sipHash((uint64_t[2]){key[0] ^ h, key[1]}, (const uint8_t *)chars, (size_t)n * sizeof(UniChar));
+    }
+    wipe(chars, sizeof chars);
+    return (CFHashCode)h;
 }
 
 NSMutableDictionary *keyedDictionary(void) {
@@ -204,7 +203,7 @@ BOOL base64Done(Base64 *b) {
 
 NSData *fromBase64(NSString *text) {
     Base64 b = {0};
-    NSMutableData *out = [NSMutableData dataWithCapacity:text.length / 4 * 3 + 3];
+    NSMutableData *out = [NSMutableData data];
     BOOL ok = base64Feed(&b, text, out, NSUIntegerMax);
     return base64Done(&b) && ok ? out : nil;
 }

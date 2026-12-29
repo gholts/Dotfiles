@@ -50,6 +50,7 @@ static uint32_t parseUInt(NSString *s) {
 
 static NSMutableData *base32(NSString *text) {
     NSMutableData *out = [NSMutableData dataWithLength:text.length + 1];
+    if (!out) return nil;
     uint8_t *bytes = out.mutableBytes;
     size_t used = 0;
     uint64_t acc = 0;
@@ -99,7 +100,11 @@ static NSMutableData *keePassSecret(KPStrings *strings) {
         if ([name isEqualToString:@"TimeOtp-Secret-Base32"]) return base32(text);
         NSMutableData *bytes = utf8Bytes([[text componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
             componentsJoinedByString:@""]);
-        NSMutableData *out = [NSMutableData dataWithLength:bytes.length + 1];
+        NSMutableData *out = bytes ? [NSMutableData dataWithLength:bytes.length + 1] : nil;
+        if (!out) {
+            wipe(bytes.mutableBytes, bytes.length);
+            return nil;
+        }
         size_t used = 0;
         BOOL ok = [name isEqualToString:@"TimeOtp-Secret-Hex"] ? decodeHexBytes(bytes.bytes, bytes.length, out.mutableBytes, &used)
                                                                 : decodeBase64Bytes(bytes.bytes, bytes.length, out.mutableBytes, &used);
@@ -124,6 +129,7 @@ static BOOL keePassTotp(KPStrings *strings, TotpSettings *t) {
         setAlgorithm(t, name);
     }
     t->key = keePassSecret(strings);
+    if (!t->key) strings.failed = YES;
     return !strings.failed && t->key.length > 0;
 }
 
@@ -175,6 +181,7 @@ static BOOL totpSettings(KPStrings *strings, TotpSettings *t) {
     t->digits = MAX(1u, MIN(t->digits, 10u));
     t->period = MAX(1u, MIN(t->period, 86400u));
     t->key = base32(secret);
+    if (!t->key) strings.failed = YES;
     return t->key.length > 0;
 }
 

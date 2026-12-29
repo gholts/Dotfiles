@@ -92,6 +92,7 @@ static NSDictionary<NSString *, id> *variantDictionary(NSData *data) {
             default:
                 continue;
         }
+        if (!value) return nil;
         result[key] = value;
     }
 }
@@ -554,8 +555,13 @@ static KPDatabase *openWithKey(int fd, const uint8_t composite[32], NSString **e
                             ok = NO;
                             break;
                         }
+                        NSData *binary = wipingData(data + 1, size - 1);
+                        if (!binary) {
+                            ok = NO;
+                            break;
+                        }
                         binaryBytes += size;
-                        [binaries addObject:wipingData(data + 1, size - 1)];
+                        [binaries addObject:binary];
                     }
                 }
                 if (!ok) {
