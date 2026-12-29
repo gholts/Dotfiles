@@ -376,8 +376,11 @@ static BOOL writeIndex(KPInputs *in, BOOL emptyPassword, NSArray *entries) {
     sigprocmask(SIG_BLOCK, &block, &previous);
     if (lockCache(in)) {
         struct stat made, st;
+        uint8_t magic[sizeof indexMagic];
         int old = openat(in->slot, "index", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC), code = errno;
-        BOOL absent = old < 0 && code == ENOENT, ok = stable(in) && (absent || privateFile(old, &st, 0600));
+        BOOL absent = old < 0 && code == ENOENT;
+        BOOL ok = stable(in) && (absent || (privateFile(old, &st, 0600) && readAt(old, magic, sizeof magic, 0) &&
+                                            !memcmp(magic, indexMagic, sizeof magic)));
         if (old >= 0) close(old);
         int fd = ok ? openat(in->slot, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
         if (fd >= 0) {
