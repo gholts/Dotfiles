@@ -93,14 +93,19 @@ static NSDictionary<NSString *, id> *variantDictionary(NSData *data) {
                 continue;
         }
         if (!value) return nil;
-        result[key] = value;
+        result[key] = @[@(type), value];
     }
 }
 
-static BOOL number(id value, uint64_t *out) {
-    if (![value isKindOfClass:NSNumber.class] || !strcmp([value objCType], @encode(BOOL))) return NO;
-    *out = [value unsignedLongLongValue];
-    return YES;
+static id parameter(NSDictionary *params, NSString *key, uint8_t type) {
+    NSArray *pair = params[key];
+    return [pair[0] unsignedIntValue] == type ? pair[1] : nil;
+}
+
+static BOOL number(NSDictionary *params, NSString *key, uint8_t type, uint64_t *out) {
+    NSNumber *value = parameter(params, key, type);
+    *out = value.unsignedLongLongValue;
+    return value != nil;
 }
 
 static BOOL deriveKey(Header *h, BOOL kdbx4, uint8_t key[32], NSString **error) {
@@ -110,13 +115,12 @@ static BOOL deriveKey(Header *h, BOOL kdbx4, uint8_t key[32], NSString **error) 
         return aesKdf(h->transformSeed.bytes, h->transformRounds, key) ?: fail(error, msgCorrupt);
     }
     NSDictionary *params = variantDictionary(h->kdf);
-    NSData *uuid = params[@"$UUID"];
-    if (![uuid isKindOfClass:NSData.class] || uuid.length != 16) return fail(error, msgCorrupt);
+    NSData *uuid = parameter(params, @"$UUID", 0x42);
+    if (uuid.length != 16) return fail(error, msgCorrupt);
     if (!memcmp(uuid.bytes, kdfAES, 16) || !memcmp(uuid.bytes, kdfAES4, 16)) {
-        NSData *seed = params[@"S"];
+        NSData *seed = parameter(params, @"S", 0x42);
         uint64_t rounds;
-        if (![seed isKindOfClass:NSData.class] || seed.length != 32 || !number(params[@"R"], &rounds))
-            return fail(error, msgCorrupt);
+        if (seed.length != 32 || !number(params, @"R", 0x05, &rounds)) return fail(error, msgCorrupt);
         if (rounds > maxAesRounds) return fail(error, @"The database's AES-KDF rounds exceed this workflow's limit.");
         return aesKdf(seed.bytes, rounds, key) ?: fail(error, msgCorrupt);
     }
@@ -124,13 +128,12 @@ static BOOL deriveKey(Header *h, BOOL kdbx4, uint8_t key[32], NSString **error) 
     if (!memcmp(uuid.bytes, kdfArgon2d, 16)) type = 0;
     else if (!memcmp(uuid.bytes, kdfArgon2id, 16)) type = 2;
     else return fail(error, @"The database uses an unsupported key derivation function.");
-    NSData *salt = params[@"S"], *secret = params[@"K"], *associated = params[@"A"];
+    NSData *salt = parameter(params, @"S", 0x42), *secret = parameter(params, @"K", 0x42), *associated = parameter(params, @"A", 0x42);
     uint64_t lanes, memory, passes, version;
-    if (![salt isKindOfClass:NSData.class] || !number(params[@"P"], &lanes) || !number(params[@"M"], &memory) ||
-        !number(params[@"I"], &passes) || !number(params[@"V"], &version))
+    if (!salt || !number(params, @"P", 0x04, &lanes) || !number(params, @"M", 0x05, &memory) ||
+        !number(params, @"I", 0x05, &passes) || !number(params, @"V", 0x04, &version))
         return fail(error, msgCorrupt);
-    if ((secret && ![secret isKindOfClass:NSData.class]) || (associated && ![associated isKindOfClass:NSData.class]))
-        return fail(error, msgCorrupt);
+    if ((params[@"K"] && !secret) || (params[@"A"] && !associated)) return fail(error, msgCorrupt);
     if (version != 0x10 && version != 0x13) return fail(error, @"The database uses an unsupported Argon2 version.");
     if (salt.length < 8 || lanes < 1 || passes < 1 || memory / 1024 < 8 * lanes)
         return fail(error, msgCorrupt);
