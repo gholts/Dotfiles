@@ -288,12 +288,14 @@ BOOL argon2(uint32_t type, uint32_t version, const uint8_t *password, size_t pas
         }
     }
     wipe(h0, sizeof h0);
+    scrub();
 
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     for (uint32_t pass = 0; pass < passes; pass++) {
         for (uint32_t slice = 0; slice < 4; slice++) {
             dispatch_apply(lanes, queue, ^(size_t lane) {
                 argonSegment(&a, pass, (uint32_t)lane, slice);
+                scrub();
             });
         }
     }
@@ -309,6 +311,7 @@ BOOL argon2(uint32_t type, uint32_t version, const uint8_t *password, size_t pas
     wipe(&final, sizeof final);
     wipe(a.memory, bytes);
     free(a.memory);
+    scrub();
     return YES;
 }
 
@@ -434,8 +437,10 @@ BOOL aesKdf(const uint8_t seed[32], uint64_t rounds, uint8_t key[32]) {
         wipe(a, sizeof a);
         wipe(b, sizeof b);
         ok[half] = good;
+        scrub();
     });
     if (ok[0] && ok[1]) sha256(halves, 32, key);
     wipe(buffer, sizeof buffer);
+    scrub();
     return ok[0] && ok[1];
 }

@@ -591,6 +591,7 @@ KPDatabase *parseDatabase(const uint8_t *content, size_t length, Stream *stream,
     BOOL parsed = [parser parse] && !input->_left;
     parser.delegate = nil;
     parser = nil;
+    scrub();
     if (!parsed || delegate.failed) {
         fail(error, delegate.overLimit ? msgTooLarge : msgCorrupt);
         return nil;

@@ -80,6 +80,7 @@ BOOL base64Feed(Base64 *b, NSString *text, NSMutableData *out, NSUInteger limit)
 BOOL base64Done(Base64 *b);
 NSData *fromBase64(NSString *text);
 
+void scrub(void);
 void sha256(const void *p, size_t n, uint8_t out[32]);
 NSMutableDictionary *keyedDictionary(void);
 NSMutableSet *keyedSet(void);

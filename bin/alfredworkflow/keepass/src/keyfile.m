@@ -306,7 +306,7 @@ static NSData *hashedKeyFile(int fd) {
     return digest;
 }
 
-static NSData *normalizedKey(int fd, const struct stat *st, NSString **error) {
+__attribute__((noinline)) static NSData *normalizedKey(int fd, const struct stat *st, NSString **error) {
     if (st->st_size <= 0 || (uint64_t)st->st_size > maxKeyFileSize) {
         fail(error, @"The key file can't be used.");
         return nil;
@@ -353,9 +353,15 @@ static NSData *normalizedKey(int fd, const struct stat *st, NSString **error) {
 }
 
 BOOL keyFileKey(int fd, const struct stat *st, uint8_t key[32], NSString **error) {
-    NSData *data = normalizedKey(fd, st, error);
-    if (data.length != 32) return NO;
-    memcpy(key, data.bytes, 32);
-    wipe((void *)data.bytes, 32);
-    return YES;
+    BOOL ok;
+    {
+        NSData *data = normalizedKey(fd, st, error);
+        ok = data.length == 32;
+        if (ok) {
+            memcpy(key, data.bytes, 32);
+            wipe((void *)data.bytes, 32);
+        }
+    }
+    scrub();
+    return ok;
 }
