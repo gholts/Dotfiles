@@ -207,8 +207,9 @@ static BOOL readHeader(Cursor *c, BOOL kdbx4, Header *h, NSString **error) {
     }
 }
 
-static BOOL knownCipher(const uint8_t cipher[16], NSString **error) {
-    if (!memcmp(cipher, cipherAES, 16) || !memcmp(cipher, cipherChaCha, 16)) return YES;
+static BOOL knownCipher(const uint8_t cipher[16], BOOL kdbx4, NSString **error) {
+    if (!memcmp(cipher, cipherAES, 16)) return YES;
+    if (!memcmp(cipher, cipherChaCha, 16)) return kdbx4 ?: fail(error, @"KDBX 3 databases encrypted with ChaCha20 are not supported.");
     if (!memcmp(cipher, cipherTwofish, 16)) return fail(error, @"Twofish-encrypted databases are not supported.");
     return fail(error, @"The database uses an unsupported cipher.");
 }
@@ -238,23 +239,12 @@ static BOOL decrypt(const uint8_t cipher[16], const uint8_t key[32], NSData *iv,
     return YES;
 }
 
-static BOOL startBytesMatch(const uint8_t cipher[16], const uint8_t key[32], NSData *iv, const uint8_t *in, size_t n,
-                            NSData *expected, NSString **error) {
+static BOOL startBytesMatch(const uint8_t key[32], NSData *iv, const uint8_t *in, size_t n, NSData *expected, NSString **error) {
     if (!in || n < 32 || expected.length != 32) return fail(error, msgCorrupt);
     uint8_t head[32];
-    BOOL ok = NO;
-    if (!memcmp(cipher, cipherAES, 16)) {
-        size_t moved = 0;
-        ok = iv.length == 16 && CCCrypt(kCCDecrypt, kCCAlgorithmAES, 0, key, 32, iv.bytes, in, 32, head, 32, &moved) ==
-                                    kCCSuccess && moved == 32;
-    } else if (iv.length == 12) {
-        Stream s;
-        memcpy(head, in, 32);
-        chachaInit(&s, key, iv.bytes, 0);
-        streamXor(&s, head, 32);
-        wipe(&s, sizeof s);
-        ok = YES;
-    }
+    size_t moved = 0;
+    BOOL ok = iv.length == 16 &&
+              CCCrypt(kCCDecrypt, kCCAlgorithmAES, 0, key, 32, iv.bytes, in, 32, head, 32, &moved) == kCCSuccess && moved == 32;
     BOOL match = ok && macEqual(head, expected.bytes, 32);
     wipe(head, sizeof head);
     if (!ok) return fail(error, msgCorrupt);
@@ -425,7 +415,7 @@ static BOOL unlock(int fd, const uint8_t composite[32], Work *w, KPDatabase **db
     size_t headerLength = c.at;
     if (h->hasCompression && h->compression > 1) return fail(error, @"The database uses an unsupported compression.");
     if (!h->hasCipher || h->masterSeed.length != 32 || !h->iv.length || (kdbx4 && !h->kdf)) return fail(error, msgCorrupt);
-    if (!knownCipher(h->cipher, error)) return NO;
+    if (!knownCipher(h->cipher, kdbx4, error)) return NO;
     uint8_t headerDigest[32];
     sha256(w->file.p, headerLength, headerDigest);
     const uint8_t *headerHash = NULL, *headerMac = NULL;
@@ -458,7 +448,7 @@ static BOOL unlock(int fd, const uint8_t composite[32], Work *w, KPDatabase **db
         bufferFree(&w->payload);
     } else {
         if (h->startBytes.length != 32 || !h->hasStreamID) return fail(error, msgCorrupt);
-        if (!startBytesMatch(h->cipher, s->encKey, h->iv, c.p + c.at, c.n - c.at, h->startBytes, error) ||
+        if (!startBytesMatch(s->encKey, h->iv, c.p + c.at, c.n - c.at, h->startBytes, error) ||
             !decrypt(h->cipher, s->encKey, h->iv, c.p + c.at, c.n - c.at, &w->plain, error))
             return NO;
         bufferFree(&w->file);
