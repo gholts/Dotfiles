@@ -87,6 +87,7 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
 
 - (NSInteger)read:(uint8_t *)buffer maxLength:(NSUInteger)length {
     size_t n = MIN(MIN(_left, (size_t)length), (size_t)512);
+    if (!n) wipe(buffer, MIN((size_t)length, (size_t)512));
     memcpy(buffer, _bytes, n);
     _bytes += n;
     _left -= n;

@@ -2,6 +2,7 @@
 @import Foundation;
 @import zlib;
 #include <fcntl.h>
+#include <malloc/malloc.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -190,9 +191,16 @@ NSMutableSet *keyedSet(void) {
     return (__bridge_transfer NSMutableSet *)CFSetCreateMutable(NULL, 0, &callbacks);
 }
 
+static voidpf zAlloc(voidpf opaque, uInt items, uInt size) { return calloc(items, size); }
+
+static void zFree(voidpf opaque, voidpf p) {
+    wipe(p, malloc_size(p));
+    free(p);
+}
+
 BOOL gunzip(const uint8_t *p, size_t n, Buffer *out, BOOL *tooLarge) {
     if (n > UINT_MAX) return NO;
-    z_stream z = {0};
+    z_stream z = {.zalloc = zAlloc, .zfree = zFree};
     if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) return NO;
     z.next_in = (Bytef *)p;
     z.avail_in = (uInt)n;
