@@ -73,6 +73,7 @@ BOOL bufferReserve(Buffer *b, size_t extra, size_t limit);
 BOOL bufferAppend(Buffer *b, const void *p, size_t n, size_t limit);
 
 NSString *hex(const uint8_t *p, size_t n);
+static inline uint32_t inRange(uint32_t c, uint32_t lo, uint32_t hi) { return (((c - lo) | (hi - c)) >> 31) - 1; }
 int hexDigit(uint8_t c);
 BOOL decodeBase64Bytes(const uint8_t *p, size_t n, uint8_t *out, size_t *used);
 BOOL decodeHexBytes(const uint8_t *p, size_t n, uint8_t *out, size_t *used);

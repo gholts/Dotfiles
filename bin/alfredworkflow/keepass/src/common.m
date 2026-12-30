@@ -224,12 +224,9 @@ BOOL gunzip(const uint8_t *p, size_t n, Buffer *out, BOOL *tooLarge) {
 }
 
 static int base64Digit(uint8_t c) {
-    if (c >= 'A' && c <= 'Z') return c - 'A';
-    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-    if (c >= '0' && c <= '9') return c - '0' + 52;
-    if (c == '+') return 62;
-    if (c == '/') return 63;
-    return -1;
+    uint32_t v = (inRange(c, 'A', 'Z') & (c - 'A' + 1u)) | (inRange(c, 'a', 'z') & (c - 'a' + 27u)) |
+                 (inRange(c, '0', '9') & (c - '0' + 53u)) | (inRange(c, '+', '+') & 63) | (inRange(c, '/', '/') & 64);
+    return (int)v - 1;
 }
 
 BOOL base64Feed(Base64 *b, NSString *text, NSMutableData *out, NSUInteger limit) {
@@ -347,10 +344,9 @@ BOOL plainXML(const uint8_t *p, size_t n) {
 }
 
 int hexDigit(uint8_t c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
+    uint32_t v = (inRange(c, '0', '9') & (c - '0' + 1u)) | (inRange(c, 'a', 'f') & (c - 'a' + 11u)) |
+                 (inRange(c, 'A', 'F') & (c - 'A' + 11u));
+    return (int)v - 1;
 }
 
 BOOL decodeBase64Bytes(const uint8_t *p, size_t n, uint8_t *out, size_t *used) {
