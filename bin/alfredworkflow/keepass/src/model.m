@@ -180,13 +180,7 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
     return field ? field->_length : 0;
 }
 
-- (BOOL)read:(NSString *)key with:(void (^)(const unichar *units, NSUInteger length))use {
-    KPField *field = _fields[key];
-    if (!field) return NO;
-    if (!field->_encrypted) {
-        use((const unichar *)(const void *)field->_bytes, field->_length);
-        return YES;
-    }
+- (unichar *)decrypt:(KPField *)field {
     size_t size = field->_size;
     uint8_t *copy = malloc(MAX(size, (size_t)1));
     unichar *units = malloc(MAX(size, (size_t)1) * sizeof(unichar));
@@ -199,22 +193,52 @@ static BOOL utf16(const uint8_t *p, size_t n, unichar *out, NSUInteger *length) 
         streamXor(&stream, copy, size);
         wipe(&stream, sizeof stream);
         ok = utf16(copy, size, units, &length) && length == field->_length;
-        if (ok) use(units, length);
         wipe(copy, size);
-        wipe(units, size * sizeof(unichar));
     }
     free(copy);
+    if (ok) return units;
+    if (units) wipe(units, size * sizeof(unichar));
     free(units);
-    if (!ok) _shared->_failed = YES;
-    return ok;
+    _shared->_failed = YES;
+    return NULL;
+}
+
+- (BOOL)read:(NSString *)key with:(void (^)(const unichar *units, NSUInteger length))use {
+    KPField *field = _fields[key];
+    if (!field) return NO;
+    if (!field->_encrypted) {
+        use((const unichar *)(const void *)field->_bytes, field->_length);
+        return YES;
+    }
+    unichar *units = [self decrypt:field];
+    if (units) {
+        use(units, field->_length);
+        wipe(units, field->_size * sizeof(unichar));
+        free(units);
+    }
+    scrub();
+    return units != NULL;
 }
 
 - (NSString *)objectForKeyedSubscript:(NSString *)key {
-    __block NSString *value = nil;
-    BOOL found = [self read:key with:^(const unichar *units, NSUInteger length) {
-        value = [[NSString alloc] initWithCharacters:units length:length];
-    }];
-    if (found && !value) _shared->_failed = YES;
+    KPField *field = _fields[key];
+    if (!field) return nil;
+    NSString *value = nil;
+    if (field->_encrypted) {
+        unichar *units = [self decrypt:field];
+        if (units)
+            value = [[NSString alloc] initWithCharactersNoCopy:units
+                                                        length:field->_length
+                                                   deallocator:^(unichar *p, NSUInteger n) {
+                                                       wipe(p, n * sizeof(unichar));
+                                                       free(p);
+                                                   }];
+        scrub();
+        if (!units) return nil;
+    } else {
+        value = [[NSString alloc] initWithCharacters:(const unichar *)(const void *)field->_bytes length:field->_length];
+    }
+    if (!value) _shared->_failed = YES;
     return value;
 }
 
