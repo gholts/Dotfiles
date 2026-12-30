@@ -56,16 +56,12 @@ static NSMutableData *base32(NSString *text) {
     uint64_t acc = 0;
     int bits = 0;
     for (NSUInteger i = 0; i < text.length; i++) {
-        unichar ch = [text characterAtIndex:i];
-        if (ch == '0') ch = 'O';
-        else if (ch == '1') ch = 'L';
-        else if (ch == '8') ch = 'B';
-        int v;
-        if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
-        else if (ch >= 'a' && ch <= 'z') v = ch - 'a';
-        else if (ch >= '2' && ch <= '7') v = ch - '2' + 26;
-        else continue;
-        acc = (acc << 5 | (uint64_t)v) & 0xFFFF;
+        uint32_t c = [text characterAtIndex:i];
+        uint32_t v = (inRange(c, 'A', 'Z') & (c - 'A' + 1u)) | (inRange(c, 'a', 'z') & (c - 'a' + 1u)) |
+                     (inRange(c, '2', '7') & (c - '2' + 27u)) | (inRange(c, '0', '0') & 15) | (inRange(c, '1', '1') & 12) |
+                     (inRange(c, '8', '8') & 2);
+        if (!v) continue;
+        acc = (acc << 5 | (v - 1)) & 0xFFFF;
         bits += 5;
         if (bits >= 8) {
             bits -= 8;
@@ -212,6 +208,7 @@ NSString *totpCode(KPStrings *strings, time_t now) {
     }
     NSString *code = [NSString stringWithCharacters:chars length:t.digits];
     wipe(chars, sizeof chars);
+    scrub();
     return code;
 }
 

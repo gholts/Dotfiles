@@ -318,6 +318,7 @@ BOOL databaseHeader(int fd, uint8_t digest[32]) {
         BOOL ok = p && readAt(fd, p, n, 0) && readVersion(&c, &kdbx4, NULL) && readHeader(&c, kdbx4, &h, NULL);
         if (ok) sha256(p, c.at, digest);
         bufferFree(&h.streamKey);
+        wipe(p, n);
         free(p);
         if (ok || !c.over || n == (size_t)st.st_size) return ok;
     }
