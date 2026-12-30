@@ -200,7 +200,7 @@ static void removeLeftovers(KPInputs *in) {
 
 static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key] > 0; }
 
-NSDictionary *indexEntry(KPEntry *e) {
+NSMutableDictionary *indexEntry(KPEntry *e) {
     NSMutableArray *hidden = [NSMutableArray array];
     NSMutableDictionary *entry = [NSMutableDictionary dictionary];
     for (NSArray *pair in @[@[@"title", @"Title", @"title"], @[@"username", @"UserName", @"username"], @[@"host", @"URL", @"url"]]) {
@@ -295,15 +295,29 @@ static NSUInteger indexCost(NSDictionary *e) {
     return cost;
 }
 
-static NSArray<NSDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
+static NSUInteger dropDetails(NSArray<NSMutableDictionary *> *entries) {
+    NSUInteger cost = 0;
+    for (NSMutableDictionary *e in entries) {
+        e[@"attributes"] = e[@"attachments"] = @[];
+        cost += indexCost(e);
+    }
+    return cost;
+}
+
+static NSArray<NSMutableDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
     NSMutableArray *entries = [NSMutableArray array];
     NSUInteger budget = 0;
+    BOOL detailed = YES;
     for (KPEntry *e in db.entries) {
         if (e.recycled) continue;
         @autoreleasepool {
-            NSDictionary *entry = indexEntry(e);
-            budget += indexCost(entry);
-            if (budget <= maxCacheSize) [entries addObject:entry];
+            NSMutableDictionary *entry = indexEntry(e);
+            budget += detailed ? indexCost(entry) : dropDetails(@[entry]);
+            [entries addObject:entry];
+            if (detailed && budget > maxCacheSize) {
+                detailed = NO;
+                budget = dropDetails(entries);
+            }
         }
         if (budget > maxCacheSize) {
             fail(error, msgTooLarge);
@@ -481,11 +495,12 @@ NSArray<NSDictionary *> *loadIndex(NSString **error) {
         bufferFree(&b);
         if (!entries) {
             KPDatabase *db = unlock(in, NO, &failure);
-            entries = db ? buildIndex(db, &failure) : nil;
-            if (entries && !writeIndex(in, db.emptyPassword, entries)) {
-                entries = nil;
-                failure = msgTooLarge;
+            NSArray *built = db ? buildIndex(db, &failure) : nil;
+            if (built && !writeIndex(in, db.emptyPassword, built)) {
+                dropDetails(built);
+                writeIndex(in, db.emptyPassword, built);
             }
+            entries = built;
         }
         removeLeftovers(in);
         if (!stable(in)) continue;

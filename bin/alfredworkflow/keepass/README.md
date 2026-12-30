@@ -68,7 +68,7 @@ Key files can be KeePass XML key files (version 1.0 or 2.0, UTF-8, up to 1 MB, l
 - AES-KDF: up to 200,000,000 rounds.
 - Argon2: up to 1 GB of memory, 64 lanes and 65,536 iterations, with memory times iterations up to about 16 GB, for example 64 MB with 255 iterations.
 - Up to 100,000 entries, 100,000 groups, 100,000 attachments and 4,096 fields per entry.
-- The index is at most 64 MB.
+- The index is at most 64 MB. Past that it leaves out custom field and attachment names, which then appear once the entry has loaded.
 
 ## Security
 
