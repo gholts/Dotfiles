@@ -65,31 +65,36 @@ NSString *attachmentNamed(KPEntry *e, NSString *identifier) {
     return nil;
 }
 
+BOOL findField(KPEntry *e, NSString *field, NSString **key, BOOL *secret, NSString **error) {
+    if ([field isEqualToString:@"totp"] || [field isEqualToString:@"totp-password"]) {
+        *secret = YES;
+        return hasTotp(e) ?: fail(error, @"This entry has no valid TOTP.");
+    }
+    *key = @{@"password": @"Password", @"username": @"UserName", @"url": @"URL", @"notes": @"Notes"}[field];
+    if ([field hasPrefix:@"attribute:"]) *key = customKey(e, [field substringFromIndex:10]);
+    if (!*key) return fail(error, @"This field no longer exists.");
+    *secret = [field isEqualToString:@"password"] || isSecretKey(e, *key);
+    return YES;
+}
+
 NSString *secretValue(KPDatabase *db, KPEntry *e, NSString *field, BOOL *secret, NSString **error) {
     KPStrings *s = e.strings;
-    NSDictionary *keys = @{@"password": @"Password", @"username": @"UserName", @"url": @"URL", @"notes": @"Notes"};
-    NSString *key = keys[field];
-    if ([field hasPrefix:@"attribute:"]) key = customKey(e, [field substringFromIndex:10]);
+    NSString *key = nil;
+    if (!findField(e, field, &key, secret, error)) return nil;
     if (key) {
-        *secret = [field isEqualToString:@"password"] || isSecretKey(e, key);
         NSString *value = resolve(db, s[key] ?: @"");
         if (value && !db.failed) return value;
         fail(error, db.failed ? msgCorrupt : @"This field's references can't be resolved.");
         return nil;
     }
-    if ([field isEqualToString:@"totp"] || [field isEqualToString:@"totp-password"]) {
-        *secret = YES;
-        NSString *code = totpCode(s, time(NULL));
-        if (!code || db.failed) {
-            fail(error, db.failed ? msgCorrupt : @"This entry has no valid TOTP.");
-            return nil;
-        }
-        if ([field isEqualToString:@"totp"]) return code;
-        NSString *password = resolve(db, s[@"Password"] ?: @"");
-        if (password && !db.failed) return [code stringByAppendingString:password];
-        fail(error, db.failed ? msgCorrupt : @"This field's references can't be resolved.");
+    NSString *code = totpCode(s, time(NULL));
+    if (!code || db.failed) {
+        fail(error, db.failed ? msgCorrupt : @"This entry has no valid TOTP.");
         return nil;
     }
-    fail(error, @"This field no longer exists.");
+    if ([field isEqualToString:@"totp"]) return code;
+    NSString *password = resolve(db, s[@"Password"] ?: @"");
+    if (password && !db.failed) return [code stringByAppendingString:password];
+    fail(error, db.failed ? msgCorrupt : @"This field's references can't be resolved.");
     return nil;
 }

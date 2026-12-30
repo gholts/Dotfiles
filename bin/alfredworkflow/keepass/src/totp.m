@@ -134,7 +134,7 @@ static BOOL keePassTotp(KPStrings *strings, TotpSettings *t) {
 }
 
 static BOOL totpSettings(KPStrings *strings, TotpSettings *t) {
-    NSString *raw = strings[@"TOTP Settings"], *key = strings[@"TOTP Seed"];
+    NSString *raw = strings[@"TOTP Settings"], *key = raw ? strings[@"TOTP Seed"] : nil;
     NSString *otp = raw ? nil : strings[@"otp"];
     *t = (TotpSettings){.digits = 6, .period = 30};
     setAlgorithm(t, @"SHA1");
@@ -146,8 +146,6 @@ static BOOL totpSettings(KPStrings *strings, TotpSettings *t) {
     NSDictionary *items = nil;
     if (!raw) {
         raw = otp;
-        key = nil;
-        secret = @"";
         if (!raw) return NO;
     }
     if (!raw.length && !key.length) return NO;
@@ -217,7 +215,23 @@ NSString *totpCode(KPStrings *strings, time_t now) {
     return code;
 }
 
-BOOL hasTotp(KPStrings *strings) {
+static BOOL present(KPStrings *strings, NSString *name) { return [strings lengthOf:name] || strings[name]; }
+
+BOOL hasTotp(KPEntry *e) {
+    KPStrings *strings = e.strings;
+    NSArray *names = @[@"TimeOtp-Length", @"TimeOtp-Period", @"TimeOtp-Algorithm"];
+    if (present(strings, @"TOTP Settings")) {
+        names = @[@"TOTP Settings", @"TOTP Seed"];
+    } else if (present(strings, @"otp")) {
+        names = @[@"otp"];
+    } else {
+        BOOL found = NO;
+        for (NSString *name in keePassSecretKeys()) found = found || [strings lengthOf:name];
+        if (!found) return NO;
+        names = [names arrayByAddingObjectsFromArray:keePassSecretKeys()];
+    }
+    for (NSString *name in names)
+        if ([strings lengthOf:name] && [e.protectedKeys containsObject:name]) return YES;
     TotpSettings t;
     BOOL ok = totpSettings(strings, &t);
     wipe(t.key.mutableBytes, t.key.length);

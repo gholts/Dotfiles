@@ -98,7 +98,7 @@ int load(NSString *uuid) {
         if (!hasReference(value)) values[field] = oneLine(clip(value, 16384));
     }
     NSMutableArray *data = rows(indexEntry(e), values);
-    if (hasTotp(e.strings)) {
+    if (hasTotp(e)) {
         [data addObject:row(@"totp", @"TOTP", mask, @"copy", YES, NO)];
         if ([e.strings lengthOf:@"Password"]) [data addObject:row(@"totp-password", @"TOTP + Password", mask, @"copy", YES, NO)];
     }
@@ -125,13 +125,13 @@ int reveal(NSString *uuid, NSString *field, NSString *shown) {
     NSString *error = nil;
     KPDatabase *db = nil;
     KPEntry *e = findEntry(&db, uuid, &error);
-    BOOL secret = NO;
-    NSString *value = e ? secretValue(db, e, field, &secret, &error) : nil;
-    if (!value) {
+    BOOL secret = NO, show = ![shown isEqualToString:@"1"];
+    NSString *key = nil, *value = e && show ? secretValue(db, e, field, &secret, &error) : nil;
+    if (!e || (show ? !value : !findField(e, field, &key, &secret, &error))) {
         print(uiError(error));
         return 0;
     }
-    if ([field isEqualToString:@"notes"] && ![shown isEqualToString:@"1"]) {
+    if ([field isEqualToString:@"notes"] && show) {
         print(@{@"sheet": @{@"root": @{
             @"type": @"view",
             @"layout": @"stack",
@@ -150,7 +150,6 @@ int reveal(NSString *uuid, NSString *field, NSString *shown) {
         print(@{});
         return 0;
     }
-    BOOL show = ![shown isEqualToString:@"1"];
     print(@{@"update": @{@"ids": @{@"fields": @{@"data": @{@"modify": @{@"replace": @{@"srcmap": @{
         field: row(field, labelFor(e, field), show ? oneLine(clip(value, 16384)) : mask, @"copy", YES, show)}}}}}}}});
     return 0;
