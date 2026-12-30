@@ -16,6 +16,7 @@
 - (BOOL)read:(NSString *)key with:(void (^)(const unichar *units, NSUInteger length))use;
 - (NSString *)objectForKeyedSubscript:(NSString *)key;
 - (NSUInteger)lengthOf:(NSString *)key;
+- (BOOL)has:(NSString *)key;
 @end
 
 @interface KPEntry : NSObject

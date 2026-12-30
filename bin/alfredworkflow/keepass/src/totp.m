@@ -212,14 +212,12 @@ NSString *totpCode(KPStrings *strings, time_t now) {
     return code;
 }
 
-static BOOL present(KPStrings *strings, NSString *name) { return [strings lengthOf:name] || strings[name]; }
-
 BOOL hasTotp(KPEntry *e) {
     KPStrings *strings = e.strings;
     NSArray *names = @[@"TimeOtp-Length", @"TimeOtp-Period", @"TimeOtp-Algorithm"];
-    if (present(strings, @"TOTP Settings")) {
+    if ([strings has:@"TOTP Settings"]) {
         names = @[@"TOTP Settings", @"TOTP Seed"];
-    } else if (present(strings, @"otp")) {
+    } else if ([strings has:@"otp"]) {
         names = @[@"otp"];
     } else {
         BOOL found = NO;
