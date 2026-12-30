@@ -15,7 +15,7 @@
 #include "kdbx.h"
 #include "keyfile.h"
 
-static const uint8_t indexMagic[8] = {'K', 'P', 'I', 'X', 5, 0, 0, 0};
+static const uint8_t indexMagic[8] = {'K', 'P', 'I', 'X', 6, 0, 0, 0};
 static const size_t indexOverhead = 85;
 
 @interface KPInputs : NSObject {
@@ -122,7 +122,7 @@ static void openCache(KPInputs *in) {
         return;
     }
     in->root = fd;
-    int slot = openDirectory(fd, @"search-v5", YES);
+    int slot = openDirectory(fd, @"search-v6", YES);
     if (ownedDirectory(slot, &st, 077)) in->slot = slot;
     else if (slot >= 0) close(slot);
 }
@@ -295,13 +295,8 @@ static NSUInteger indexCost(NSDictionary *e) {
     return cost;
 }
 
-static NSUInteger dropDetails(NSArray<NSMutableDictionary *> *entries) {
-    NSUInteger cost = 0;
-    for (NSMutableDictionary *e in entries) {
-        e[@"attributes"] = e[@"attachments"] = @[];
-        cost += indexCost(e);
-    }
-    return cost;
+static void dropDetails(NSArray<NSMutableDictionary *> *entries) {
+    for (NSMutableDictionary *e in entries) e[@"attributes"] = e[@"attachments"] = @[];
 }
 
 static NSArray<NSMutableDictionary *> *buildIndex(KPDatabase *db, NSString **error) {
@@ -312,16 +307,13 @@ static NSArray<NSMutableDictionary *> *buildIndex(KPDatabase *db, NSString **err
         if (e.recycled) continue;
         @autoreleasepool {
             NSMutableDictionary *entry = indexEntry(e);
-            budget += detailed ? indexCost(entry) : dropDetails(@[entry]);
             [entries addObject:entry];
-            if (detailed && budget > maxCacheSize) {
+            if (detailed && (budget += indexCost(entry)) > maxCacheSize) {
                 detailed = NO;
-                budget = dropDetails(entries);
+                dropDetails(entries);
+            } else if (!detailed) {
+                dropDetails(@[entry]);
             }
-        }
-        if (budget > maxCacheSize) {
-            fail(error, msgTooLarge);
-            return nil;
         }
     }
     if (db.failed) {
@@ -336,7 +328,7 @@ static NSArray<NSMutableDictionary *> *buildIndex(KPDatabase *db, NSString **err
 }
 
 static void indexKeys(KPInputs *in, const uint8_t salt[32], uint8_t enc[32], uint8_t mac[32]) {
-    static const char encLabel[] = "com.gholts.keepass.index.v5.enc\x01", macLabel[] = "com.gholts.keepass.index.v5.mac\x01";
+    static const char encLabel[] = "com.gholts.keepass.index.v6.enc\x01", macLabel[] = "com.gholts.keepass.index.v6.mac\x01";
     uint8_t material[64], prk[32];
     memcpy(material, in->key, 32);
     memcpy(material + 32, in->header, 32);
