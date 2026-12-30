@@ -1,10 +1,12 @@
 @import CommonCrypto;
 @import Foundation;
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/acl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <uuid/uuid.h>
 
 #include "cache.h"
 #include "config.h"
@@ -151,15 +153,49 @@ static BOOL replaceable(KPInputs *in, const char *name, const struct stat *seen)
 
 static void freshName(char name[48]) { snprintf(name, 48, ".tmp.%s", NSUUID.UUID.UUIDString.UTF8String); }
 
-static void removeIndex(KPInputs *in) {
-    if (!lockCache(in)) return;
+static BOOL isFreshName(const char *name) {
+    uuid_t uuid;
+    uuid_string_t text;
+    if (strncmp(name, ".tmp.", 5) || uuid_parse(name + 5, uuid)) return NO;
+    uuid_unparse_upper(uuid, text);
+    return !strcmp(name + 5, text);
+}
+
+static void discard(KPInputs *in, const char *name, const struct stat *seen) {
     char moved[48];
     freshName(moved);
-    if (replaceable(in, "index", &in->index) && !renameatx_np(in->slot, "index", in->slot, moved, RENAME_EXCL)) {
-        if (isFile(in, moved, &in->index)) unlinkat(in->slot, moved, 0);
-        else renameatx_np(in->slot, moved, in->slot, "index", RENAME_EXCL);
-    }
+    if (!replaceable(in, name, seen) || renameatx_np(in->slot, name, in->slot, moved, RENAME_EXCL)) return;
+    if (isFile(in, moved, seen)) unlinkat(in->slot, moved, 0);
+    else renameatx_np(in->slot, moved, in->slot, name, RENAME_EXCL);
+}
+
+static void removeIndex(KPInputs *in) {
+    if (!lockCache(in)) return;
+    discard(in, "index", &in->index);
     unlockCache(in);
+}
+
+static void removeLeftovers(KPInputs *in) {
+    int fd = in->slot < 0 ? -1 : openat(in->slot, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR *dir = fd < 0 ? NULL : fdopendir(fd);
+    if (!dir) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    BOOL locked = NO;
+    struct dirent *item;
+    while ((item = readdir(dir))) {
+        if (item->d_type != DT_REG || !isFreshName(item->d_name)) continue;
+        if (!locked && !(locked = lockCache(in))) break;
+        struct stat st;
+        uint8_t magic[sizeof indexMagic];
+        int file = openat(in->slot, item->d_name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (privateFile(file, &st) && (!st.st_size || (readAt(file, magic, sizeof magic, 0) && !memcmp(magic, indexMagic, sizeof magic))))
+            discard(in, item->d_name, &st);
+        if (file >= 0) close(file);
+    }
+    if (locked) unlockCache(in);
+    closedir(dir);
 }
 
 static BOOL hasValue(KPEntry *e, NSString *key) { return [e.strings lengthOf:key] > 0; }
@@ -451,6 +487,7 @@ NSArray<NSDictionary *> *loadIndex(NSString **error) {
                 failure = msgTooLarge;
             }
         }
+        removeLeftovers(in);
         if (!stable(in)) continue;
         if (!entries) fail(error, failure);
         return entries;

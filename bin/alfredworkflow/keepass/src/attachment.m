@@ -84,6 +84,7 @@ int saveAttachment(NSString *uuid, NSString *identifier) {
     int length = snprintf(quarantine, sizeof quarantine, "0081;%08lx;KeePass;", (unsigned long)time(NULL));
     BOOL ok = haveMade && length > 0 && !fsetxattr(fd, "com.apple.quarantine", quarantine, (size_t)length, 0, 0) &&
               writeAll(fd, data.bytes, data.length);
+    if (!haveMade) haveMade = !fstatat(dir, chosen.fileSystemRepresentation, &made, AT_SYMLINK_NOFOLLOW) && !made.st_size;
     if (!ok && haveMade) safeUnlink(dir, chosen.fileSystemRepresentation, &made);
     if (close(fd)) ok = NO;
     close(dir);
