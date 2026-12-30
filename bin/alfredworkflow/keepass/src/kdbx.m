@@ -120,7 +120,7 @@ static BOOL deriveKey(Header *h, BOOL kdbx4, uint8_t key[32], NSString **error) 
     if (!memcmp(uuid.bytes, kdfAES, 16) || !memcmp(uuid.bytes, kdfAES4, 16)) {
         NSData *seed = parameter(params, @"S", 0x42);
         uint64_t rounds;
-        if (seed.length != 32 || !number(params, @"R", 0x05, &rounds)) return fail(error, msgCorrupt);
+        if (seed.length != 32 || (!number(params, @"R", 0x05, &rounds) && !number(params, @"R", 0x04, &rounds))) return fail(error, msgCorrupt);
         if (rounds > maxAesRounds) return fail(error, @"The database's AES-KDF rounds exceed this workflow's limit.");
         return aesKdf(seed.bytes, rounds, key) ?: fail(error, msgCorrupt);
     }
