@@ -4,7 +4,7 @@ const RELEASE =
 export const HEADER = `// ==UserScript==
 // @name         X Block Toolkit
 // @namespace    gholts.x.block-toolkit
-// @version      2026.12.15.4
+// @version      2026.12.30.1
 // @description  Bulk-block X Lists and Communities and add native-style block controls to posts and account rows.
 // @author       Gholts
 // @license      GNU Affero General Public License v3.0
@@ -13,6 +13,7 @@ export const HEADER = `// ==UserScript==
 // @downloadURL  ${RELEASE}
 // @match        https://x.com/*
 // @match        https://twitter.com/*
+// @icon         https://abs.twimg.com/favicons/twitter.3.ico
 // @grant        unsafeWindow
 // @grant        GM_getValue
 // @grant        GM_setValue
