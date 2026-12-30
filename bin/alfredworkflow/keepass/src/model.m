@@ -621,9 +621,8 @@ KPDatabase *parseDatabase(const uint8_t *content, size_t length, Stream *stream,
         fail(error, delegate.overLimit ? msgTooLarge : msgCorrupt);
         return nil;
     }
-    if (!kdbx4 && delegate.headerHash &&
-        (delegate.headerHash.length != 32 || !macEqual(headerDigest, delegate.headerHash.bytes, 32))) {
-        fail(error, msgCorrupt);
+    if (!kdbx4 && (delegate.headerHash.length != 32 || !macEqual(headerDigest, delegate.headerHash.bytes, 32))) {
+        fail(error, delegate.headerHash ? msgCorrupt : @"KDBX 3 databases without a header hash are not supported.");
         return nil;
     }
 

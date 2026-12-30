@@ -458,7 +458,7 @@ static BOOL unlock(int fd, const uint8_t composite[32], Work *w, KPDatabase **db
         bufferFree(&w->file);
         if (w->plain.n < 32 || !macEqual(w->plain.p, h->startBytes.bytes, 32)) return fail(error, msgCorrupt);
         Cursor blocks = {w->plain.p, w->plain.n, 32, NO};
-        if (!hashedBlocks(&blocks, &w->payload)) return fail(error, msgCorrupt);
+        if (!hashedBlocks(&blocks, &w->payload) || blocks.at != blocks.n) return fail(error, msgCorrupt);
         bufferFree(&w->plain);
         w->plain = w->payload;
         w->payload = (Buffer){0};

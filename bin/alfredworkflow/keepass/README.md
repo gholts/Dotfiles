@@ -59,6 +59,7 @@ Key files can be KeePass XML key files (version 1.0 or 2.0, UTF-8, up to 1 MB, l
 - Master passwords, alone or together with a key file.
 - Twofish-encrypted databases.
 - KDBX 3.1 databases encrypted with ChaCha20, because that format cannot detect changes made without the key.
+- KDBX 3.1 databases whose XML carries no header hash, for the same reason.
 - KDBX 1 and 2: KeePass 1 `.kdb` files and KDBX files older than version 3.
 - HMAC-based one-time passwords (HOTP, KeePass 2 `HmacOtp` fields). These fields are treated as protected custom fields.
 - Databases over 128 MB, as a file or once decrypted.
