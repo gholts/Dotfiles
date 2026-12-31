@@ -14,8 +14,9 @@
 #include "fields.h"
 #include "kdbx.h"
 #include "keyfile.h"
+#include "totp.h"
 
-static const uint8_t indexMagic[8] = {'K', 'P', 'I', 'X', 6, 0, 0, 0};
+static const uint8_t indexMagic[8] = {'K', 'P', 'I', 'X', 7, 0, 0, 0};
 static const size_t indexOverhead = 85;
 
 @interface KPInputs : NSObject {
@@ -122,7 +123,7 @@ static void openCache(KPInputs *in) {
         return;
     }
     in->root = fd;
-    int slot = openDirectory(fd, @"search-v6", YES);
+    int slot = openDirectory(fd, @"search-v7", YES);
     if (ownedDirectory(slot, &st, 077)) in->slot = slot;
     else if (slot >= 0) close(slot);
 }
@@ -231,6 +232,7 @@ NSMutableDictionary *indexEntry(KPEntry *e) {
         @"password": @(hasValue(e, @"Password")),
         @"notes": @(hasValue(e, @"Notes")),
         @"hasUrl": @(hasValue(e, @"URL")),
+        @"totp": @(hasTotp(e)),
         @"attributes": attributes,
         @"attachments": attachments,
     }];
@@ -260,10 +262,10 @@ static BOOL validNames(id list) {
 }
 
 static BOOL validEntry(id e, NSMutableSet *seen) {
-    if (!isKind(e, NSDictionary.class) || [e count] != 12) return NO;
+    if (!isKind(e, NSDictionary.class) || [e count] != 13) return NO;
     for (NSString *key in @[@"title", @"username", @"tags", @"host"])
         if (!isText(e[key], maxIndexedLength)) return NO;
-    for (NSString *key in @[@"password", @"notes", @"hasUrl"])
+    for (NSString *key in @[@"password", @"notes", @"hasUrl", @"totp"])
         if (!isFlag(e[key])) return NO;
     if (!isHexID(e[@"uuid"], 32) || [seen containsObject:e[@"uuid"]]) return NO;
     [seen addObject:e[@"uuid"]];
@@ -328,7 +330,7 @@ static NSArray<NSMutableDictionary *> *buildIndex(KPDatabase *db, NSString **err
 }
 
 static void indexKeys(KPInputs *in, const uint8_t salt[32], uint8_t enc[32], uint8_t mac[32]) {
-    static const char encLabel[] = "com.gholts.keepass.index.v6.enc\x01", macLabel[] = "com.gholts.keepass.index.v6.mac\x01";
+    static const char encLabel[] = "com.gholts.keepass.index.v7.enc\x01", macLabel[] = "com.gholts.keepass.index.v7.mac\x01";
     uint8_t material[64], prk[32];
     memcpy(material, in->key, 32);
     memcpy(material + 32, in->header, 32);

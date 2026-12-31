@@ -12,7 +12,8 @@ Search a KeePass database that is unlocked by a key file, and copy from it. KDBX
 | `Command-Return` | Copy username |
 | `Option-Return` | Copy URL |
 | `Command-Option-Return` | Copy notes |
-| `Control-Return` | Show the entry |
+| `Control-Return` | Copy TOTP code |
+| `Shift-Return` | Show the entry |
 
 The entry view lists the username, password, URL, notes, custom fields, attachments, TOTP and TOTP plus password.
 
@@ -35,7 +36,7 @@ The database must be protected by a key file alone. Databases that KeePass 2 sav
 
 ## Behaviour
 
-Search uses an encrypted, authenticated index at `search-v6/index` in Alfred's workflow cache folder, keyed from the key file and the database's outer header, so typing doesn't unlock the database. The index holds entry UUIDs, unprotected titles, usernames and URL hosts, has-password, has-notes and has-URL flags, which of title, username and URL are hidden, group names, tags, custom field names with their SHA-256 hashes, and sanitized attachment names with SHA-256 hashes of the original attachment names—never full URLs, passwords, notes, field values, TOTP data or attachments. It is rebuilt when the database or key file changes. Search runs uncached when `alfred_workflow_cache` isn't set, the cache folder is unsafe, or the database or key file lives inside the cache folder. A forced kill during a write can leave an encrypted `.tmp.*` file in `search-v6`, which the next search removes.
+Search uses an encrypted, authenticated index at `search-v7/index` in Alfred's workflow cache folder, keyed from the key file and the database's outer header, so typing doesn't unlock the database. The index holds entry UUIDs, unprotected titles, usernames and URL hosts, has-password, has-notes, has-URL and has-TOTP flags, which of title, username and URL are hidden, group names, tags, custom field names with their SHA-256 hashes, and sanitized attachment names with SHA-256 hashes of the original attachment names—never full URLs, passwords, notes, field values, TOTP data or attachments. It is rebuilt when the database or key file changes. Search runs uncached when `alfred_workflow_cache` isn't set, the cache folder is unsafe, or the database or key file lives inside the cache folder. A forced kill during a write can leave an encrypted `.tmp.*` file in `search-v7`, which the next search removes.
 
 Every word typed must start a word of the title, username, group, URL host or tags. Results carry no `uid`, so Alfred has nothing to learn from. Entries in the recycle bin aren't listed. Protected titles, usernames and URLs, and those containing a field reference, aren't indexed and show as dots. Notes stay masked in the entry view until opened with Space; unprotected custom fields, the full URL and TOTP rows load only for the selected entry. Long single-line previews (up to 16,384 characters) and the notes sheet (up to 65,536 characters) are shortened; copying uses the full value. Protected string values of current entries must be valid UTF-8; databases containing invalid UTF-8 in those values are rejected as damaged.
 

@@ -71,7 +71,8 @@ int list(NSString *queryText) {
                 @"cmd": mod(@"Copy Username", @"copy", @"username", username.length || isHidden(e, @"username")),
                 @"alt": mod(@"Copy URL", @"copy", @"url", [e[@"hasUrl"] boolValue]),
                 @"cmd+alt": mod(@"Copy Notes", @"copy", @"notes", [e[@"notes"] boolValue]),
-                @"ctrl": mod(@"Show Details", @"none", @"", YES),
+                @"ctrl": mod(@"Copy TOTP", @"copy", @"totp", [e[@"totp"] boolValue]),
+                @"shift": mod(@"Show Details", @"none", @"", YES),
             },
         }];
     }

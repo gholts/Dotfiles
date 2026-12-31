@@ -52,9 +52,19 @@
 			</dict>
 			<dict>
 				<key>destinationuid</key>
-				<string>4F6B2A10-8C3E-4D5A-9B71-0E2C6A8D4F03</string>
+				<string>4F6B2A10-8C3E-4D5A-9B71-0E2C6A8D4F02</string>
 				<key>modifiers</key>
 				<integer>262144</integer>
+				<key>modifiersubtext</key>
+				<string></string>
+				<key>vitoclose</key>
+				<false/>
+			</dict>
+			<dict>
+				<key>destinationuid</key>
+				<string>4F6B2A10-8C3E-4D5A-9B71-0E2C6A8D4F03</string>
+				<key>modifiers</key>
+				<integer>131072</integer>
 				<key>modifiersubtext</key>
 				<string></string>
 				<key>vitoclose</key>
@@ -218,7 +228,7 @@ Search a KeePass database (KDBX 4 or 3.1) that is unlocked by a key file, and co
 
 kp &lt;query&gt;: search titles, usernames, groups, hosts and tags.
 
-Return copies the password, Command the username, Option the URL, Command-Option the notes. Control shows the entry.
+Return copies the password, Command the username, Option the URL, Command-Option the notes, Control the TOTP code. Shift shows the entry.
 
 In the entry view, Return or Command-C copies the selected field or saves the selected attachment to Downloads, Space shows or hides a protected value or the full notes and Escape goes back to the results.
 
